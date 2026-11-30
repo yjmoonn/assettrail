@@ -2,8 +2,16 @@ const { initializeApp } = require("firebase-admin/app");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { defineSecret, defineString } = require("firebase-functions/params");
+const { parseHistoryRequest, loadHistoricalPrices } = require("./historical-prices");
 
 initializeApp();
+
+exports.getHistoricalPrices = onCall({ maxInstances: 4, concurrency: 4, timeoutSeconds: 35 }, async (request) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "로그인이 필요합니다.");
+  const range = parseHistoryRequest(request.data);
+  if (!range) throw new HttpsError("invalid-argument", "종목 또는 가격 조회 기간이 올바르지 않습니다.");
+  return loadHistoricalPrices(range);
+});
 
 const githubToken = defineSecret("ASSETTRAIL_GITHUB_TOKEN");
 const allowedUid = defineString("ASSETTRAIL_PRICE_REFRESH_UID");

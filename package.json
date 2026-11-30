@@ -16,7 +16,7 @@
     "test:ai": "node tests/ai-report-engine.test.mjs",
     "test:ai-review": "node tests/ai-review-export-engine.test.mjs && node tests/app-ai-review-export.test.mjs",
     "test:history": "node tests/history-repository.test.mjs",
-    "test:history-race": "node tests/app-history-transaction-race.test.mjs",
+    "test:history-race": "node tests/app-history-transaction-race.test.mjs && node tests/app-snapshot-restore.test.mjs",
     "test:product": "node tests/app-product-restructure.test.mjs",
     "test:stage5": "npm run test:external-data && npm run test:etf && npm run test:ai && node tests/app-stage5.test.mjs && node tests/manage-us-tickers.test.mjs",
     "test:investment": "node tests/app-investment-decisions.test.mjs",
