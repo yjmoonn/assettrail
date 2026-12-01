@@ -38,6 +38,9 @@ const SNAPSHOT_VALUATION_SCHEMA = "assettrail.snapshot-valuation.v2";
 const LEGACY_SNAPSHOT_VALUATION_SCHEMA = "assettrail.snapshot-valuation.v1";
 const SNAPSHOT_VALUATION_POSITION_LIMIT = 500;
 const SNAPSHOT_ITEM_MAX_BYTES = 220 * 1024;
+const RESTORED_SNAPSHOT_PREFIX = "daily-close-";
+const RESTORE_PENDING_PREFIX = "과거 종가 복원 대기 시작일 ";
+const SNAPSHOT_DAY_MS = 86_400_000;
 const FINAL_CLOSE_STATUS = "FINAL_CLOSE";
 const DELAYED_CLOSE_STATUS = "DELAYED_CLOSE";
 const PARTIAL_CLOSE_STATUS = "PARTIAL_FINAL_CLOSE";
@@ -216,6 +219,7 @@ let cloud = {
   runTransaction: null,
   functions: null,
   requestPriceRefresh: null,
+  getHistoricalPrices: null,
   collection: null,
   getDocs: null,
   deleteDoc: null,
@@ -2309,6 +2313,7 @@ async function initFirebase() {
     if (functionsModule?.getFunctions && functionsModule?.httpsCallable) {
       cloud.functions = functionsModule.getFunctions(app);
       cloud.requestPriceRefresh = functionsModule.httpsCallable(cloud.functions, "requestPriceRefresh");
+      cloud.getHistoricalPrices = functionsModule.httpsCallable(cloud.functions, "getHistoricalPrices", { timeout: 40_000 });
     }
     cloud.enabled = true;
     cloud.ready = true;
@@ -5935,7 +5940,7 @@ function aiReviewEngine() {
 }
 
 function latestAiReviewSnapshot() {
-  return [...state.snapshots]
+  return state.snapshots.filter((snapshot) => !restoredSnapshotDate(snapshot))
     .map(normalizeSnapshot)
     .sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt))
       || String(left.id).localeCompare(String(right.id)))
@@ -7439,6 +7444,204 @@ function snapshotSaveEconomicStateFingerprint() {
 
 function snapshotItemByteLength(snapshot) {
   return new Blob([JSON.stringify(snapshot)]).size;
+}
+
+function restoredSnapshotDate(snapshot) {
+  const id = String(snapshot?.id || "");
+  const date = id.startsWith(RESTORED_SNAPSHOT_PREFIX) ? id.slice(RESTORED_SNAPSHOT_PREFIX.length) : "";
+  return date && normalizeDateKey(date) === date && snapshot.createdAt === `${date}T14:59:59.999Z` ? date : "";
+}
+
+function seoulSnapshotDate(instant = Date.now()) {
+  return new Date(new Date(instant).getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
+}
+
+function shiftSnapshotDate(date, days) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * SNAPSHOT_DAY_MS).toISOString().slice(0, 10);
+}
+
+function snapshotRestorePositions(date, anchor) {
+  if (state.ledgerMeta?.baselineDate && date < state.ledgerMeta.baselineDate) {
+    return anchor?.valuation ? normalizeSnapshotValuation(anchor.valuation)?.positions || null : null;
+  }
+  const assets = new Map(state.assets.map((asset) => [asset.id, asset]));
+  const unconfirmedCashAssetIds = state.assets
+    .filter((asset) => assetType(asset) === "CASH" && asset.cashBalanceKnown === false).map((asset) => asset.id);
+  const projection = ledgerEngine().projectLedger(state.events, {
+    baselineDate: state.ledgerMeta?.baselineDate || undefined,
+    asOfDate: date,
+    unconfirmedCashAssetIds
+  });
+  if (!projection.ok) return null;
+  const saved = new Map((anchor?.valuation?.positions || []).map((position) => [position.assetId, position]));
+  const identify = (assetId, assetTypeValue) => {
+    const asset = assets.get(assetId);
+    const position = saved.get(assetId);
+    return {
+      assetId,
+      assetType: assetTypeValue,
+      accountClass: position?.accountClass || (asset ? effectiveAccountClass(asset) : "UNASSIGNED"),
+      accountName: position?.accountName ?? String(asset?.account || "").trim()
+    };
+  };
+  const positions = projection.positions.filter((position) => position.quantity > 0).map((position) => {
+    const [, market, ticker] = position.instrumentKey.split(":");
+    if (!isMarketType(market) || !normalizeTicker(market, ticker)) return null;
+    return { ...identify(position.assetId, market), ticker, quantity: position.quantity };
+  });
+  if (positions.includes(null)) return null;
+  return [
+    ...positions,
+    ...projection.cashBalances.map((balance) => ({
+      ...identify(balance.cashAssetId, "CASH"), marketValueKRW: Math.max(0, balance.amountKRW),
+      cashBalanceKnown: assets.get(balance.cashAssetId)?.cashBalanceKnown !== false
+    })),
+    ...projection.valuations.map((valuation) => ({
+      ...identify(valuation.assetId, "MANUAL"), marketValueKRW: valuation.valueKRW
+    }))
+  ];
+}
+
+async function fetchSnapshotRestorePrices(instruments, dates) {
+  const priceData = { sessions: {}, prices: {}, retrievedAt: null };
+  if (!instruments.length || !cloud.user || !cloud.getHistoricalPrices) return priceData;
+  for (let offset = 0; offset < instruments.length; offset += 8) {
+    if (cloud.user?.uid !== dates.userUid || cloud.authGeneration !== dates.authGeneration) break;
+    try {
+      const { data } = await cloud.getHistoricalPrices({
+        startDate: dates.startDate,
+        endDate: dates.endDate,
+        instruments: instruments.slice(offset, offset + 8)
+      });
+      Object.assign(priceData.sessions, data?.sessions);
+      Object.assign(priceData.prices, data?.prices);
+      priceData.retrievedAt = normalizeStoredDate(data?.retrievedAt) || priceData.retrievedAt;
+    } catch {
+      // The saved retry date lets the next click attempt this batch again.
+    }
+  }
+  return priceData;
+}
+
+function snapshotRestoreSession(sessions, date) {
+  if (!Array.isArray(sessions)) return "";
+  return sessions.findLast((session) => session <= date && date <= shiftSnapshotDate(session, 10)) || "";
+}
+
+function buildRestoredSnapshot(date, holdings, data) {
+  if (!holdings || holdings.length > SNAPSHOT_VALUATION_POSITION_LIMIT) return null;
+  const priorDate = shiftSnapshotDate(date, -1);
+  const day = new Date(`${priorDate}T00:00:00Z`).getUTCDay();
+  const fxDate = shiftSnapshotDate(priorDate, day === 0 ? -2 : day === 6 ? -1 : 0);
+  const usesUs = holdings.some((asset) => asset.assetType === "US");
+  const fxRate = usesUs ? data.prices["FX:USDKRW"]?.[fxDate] : null;
+  if (usesUs && !(fxRate >= 500 && fxRate <= 3000)) return null;
+  const sessionByMarket = {
+    KRX: snapshotRestoreSession(data.sessions.KRX, date),
+    US: snapshotRestoreSession(data.sessions.US, priorDate)
+  };
+  const typeTotals = {};
+  const positions = [];
+  for (const asset of holdings) {
+    const { assetType: type, assetId, accountClass, accountName } = asset;
+    const common = { assetId, assetType: type, accountClass, accountName: accountName ?? "" };
+    if (isMarketType(type)) {
+      const priceAsOf = sessionByMarket[type];
+      const appliedPrice = data.prices[`${type}:${asset.ticker}`]?.[priceAsOf];
+      if (typeof appliedPrice !== "number" || !Number.isFinite(appliedPrice) || appliedPrice <= 0) return null;
+      const usd = type === "US";
+      positions.push({ ...common, ticker: asset.ticker, quantity: asset.quantity, appliedPrice, priceAsOf,
+        valuationMode: FINAL_CLOSE_STATUS, sessionStatus: FINAL_CLOSE_STATUS, priceCurrency: usd ? "USD" : "KRW",
+        marketValueKRW: asset.quantity * appliedPrice * (usd ? fxRate : 1),
+        ...(usd ? { fxRate, fxAsOf: fxDate, fxSessionStatus: FINAL_CLOSE_STATUS } : {}) });
+    } else {
+      positions.push({ ...common, valuationMode: "MANUAL_AMOUNT", marketValueKRW: asset.marketValueKRW });
+    }
+    typeTotals[type] = (typeTotals[type] || 0) + positions.at(-1).marketValueKRW;
+  }
+  const hasMarket = holdings.some((asset) => isMarketType(asset.assetType));
+  const valuation = normalizeSnapshotValuation({
+    schemaVersion: SNAPSHOT_VALUATION_SCHEMA,
+    priceBookGeneratedAt: hasMarket ? data.retrievedAt : null,
+    priceBasis: hasMarket ? "UNADJUSTED_CLOSE" : NOT_APPLICABLE,
+    distributionTreatment: hasMarket ? "EXCLUDED" : NOT_APPLICABLE,
+    valuationTiming: hasMarket ? LATEST_COMPLETED_SESSION : MANUAL_AMOUNT_ONLY,
+    fx: usesUs ? { USDKRW: { rate: fxRate, date: fxDate, sessionStatus: FINAL_CLOSE_STATUS, source: "Yahoo Finance KRW=X" } } : {},
+    positions
+  });
+  if (!valuation) return null;
+  const total = Object.values(typeTotals).reduce((sum, amount) => sum + amount, 0);
+  if (!Number.isFinite(total) || total > 1e18) return null;
+  const snapshot = normalizeSnapshot({
+    id: `${RESTORED_SNAPSHOT_PREFIX}${date}`,
+    createdAt: `${date}T14:59:59.999Z`,
+    source: "QUICK_SNAPSHOT",
+    note: "과거 종가로 복원한 기록",
+    qualityIssues: holdings.filter((asset) => asset.cashBalanceKnown === false)
+      .map((asset) => `${asset.accountName || "계좌 미지정"} 예수금 잔액 미확인 · 거래 증감만 포함`.slice(0, IMPORT_STRING_LIMITS.short)),
+    total,
+    typeTotals,
+    valuation
+  });
+  return snapshotItemByteLength(snapshot) <= SNAPSHOT_ITEM_MAX_BYTES ? snapshot : null;
+}
+
+async function restoreMissingSnapshots(today, stillCurrent) {
+  const directSnapshots = state.snapshots.filter((snapshot) => !restoredSnapshotDate(snapshot))
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+  const occupiedDates = new Set(state.snapshots.map((snapshot) => seoulSnapshotDate(snapshot.createdAt)));
+  const occupiedIds = new Set(state.snapshots.map((snapshot) => snapshot.id));
+  const anchor = directSnapshots.findLast((snapshot) => seoulSnapshotDate(snapshot.createdAt) < today);
+  const lastQuick = directSnapshots.findLast((snapshot) => snapshot.source === "QUICK_SNAPSHOT");
+  const pending = lastQuick?.qualityIssues?.find((issue) => issue.startsWith(RESTORE_PENDING_PREFIX))
+    ?.slice(RESTORE_PENDING_PREFIX.length);
+  const startDates = [anchor && shiftSnapshotDate(seoulSnapshotDate(anchor.createdAt), 1), pending]
+    .filter((date) => date && normalizeDateKey(date) === date).sort();
+  const startDate = startDates[0];
+  const result = { snapshots: [], pending: null, skipped: 0, needsLogin: false };
+  if (!startDate || startDate >= today) return result;
+  const available = IMPORT_LIMITS.snapshots - state.snapshots.length - 1;
+  const endDate = shiftSnapshotDate(today, -1);
+  const changeDates = new Set(state.events.flatMap((event) => [event.tradeDate, event.settlementDate, event.auditDate]));
+  changeDates.add(state.ledgerMeta?.baselineDate);
+  const anchors = new Map(directSnapshots.map((snapshot) => [seoulSnapshotDate(snapshot.createdAt), snapshot]));
+  let seed = directSnapshots.findLast((snapshot) => seoulSnapshotDate(snapshot.createdAt) < startDate);
+  let holdings = snapshotRestorePositions(startDate, seed);
+  const userUid = cloud.user?.uid;
+  const authGeneration = cloud.authGeneration;
+  for (let first = startDate; first <= endDate && stillCurrent(); first = shiftSnapshotDate(first, 366)) {
+    const last = [shiftSnapshotDate(first, 365), endDate].sort()[0];
+    const dates = new Map();
+    const instruments = new Set();
+    for (let date = first; date <= last; date = shiftSnapshotDate(date, 1)) {
+      if (changeDates.has(date)) holdings = snapshotRestorePositions(date, seed);
+      if (anchors.has(date)) {
+        seed = anchors.get(date);
+        holdings = snapshotRestorePositions(date, seed);
+      }
+      if (occupiedDates.has(date)) continue;
+      dates.set(date, holdings);
+      for (const asset of holdings || []) {
+        if (isMarketType(asset.assetType)) instruments.add(`${asset.assetType}:${asset.ticker}`);
+        if (asset.assetType === "US") instruments.add("FX:USDKRW");
+      }
+    }
+    result.needsLogin ||= instruments.size > 0 && !userUid;
+    const data = available > result.snapshots.length
+      ? await fetchSnapshotRestorePrices([...instruments], { startDate: first, endDate: last, userUid, authGeneration })
+      : null;
+    if (!stillCurrent()) break;
+    for (const [date, dateHoldings] of dates) {
+      const snapshot = data && result.snapshots.length < available && !occupiedIds.has(`${RESTORED_SNAPSHOT_PREFIX}${date}`)
+        ? buildRestoredSnapshot(date, dateHoldings, data) : null;
+      if (snapshot) result.snapshots.push(snapshot);
+      else {
+        result.pending ||= date;
+        result.skipped += 1;
+      }
+    }
+  }
+  return result;
 }
 
 function finalCloseCertificateIssue(heldAssets, { includeFx = true } = {}) {
@@ -10077,7 +10280,10 @@ function renderHistory() {
       const previous = reversed[index + 1];
       const change = previous ? snapshot.total - previous.total : 0;
       const rate = previous ? deltaRate(snapshot.total, previous.total) : 0;
-      const when = historyDateParts(snapshot.createdAt);
+      const restoredDate = restoredSnapshotDate(snapshot);
+      const when = restoredDate
+        ? { day: restoredDate.split("-").map(Number).join(". ") + ".", time: "과거 종가 복원" }
+        : historyDateParts(snapshot.createdAt);
       const row = document.createElement("tr");
       row.innerHTML = `
         <td class="history-when">${escapeHtml(when.day)}${when.time ? `<small>${escapeHtml(when.time)}</small>` : ""}</td>
@@ -10085,8 +10291,8 @@ function renderHistory() {
           ? `<div class="snapshot-fx-evidence">환율 지연 · 잠정 평가<br>환율 기준 <span class="snapshot-fx-date">${escapeHtml(snapshot.valuation.fx.USDKRW.date)}</span><details><summary>근거 보기</summary>${escapeHtml(snapshot.valuation.fx.USDKRW.source)}<br>조회 ${escapeHtml(formatDate(snapshot.valuation.fx.USDKRW.retrievedAt))}</details></div>` : ""}</td>
         <td class="number ${change > 0 ? "positive" : change < 0 ? "negative" : ""}">${change > 0 ? "+" : ""}${money(change)}</td>
         <td class="number ${rate > 0 ? "positive" : rate < 0 ? "negative" : ""}">${rate > 0 ? "+" : ""}${percent(rate)}</td>
-        <td>${escapeHtml(snapshot.note || "")}</td>
-        <td><button class="icon-button" type="button" title="기록 삭제" aria-label="${formatDate(snapshot.createdAt)} 기록 삭제" data-history-delete="${escapeHtml(snapshot.id)}">×</button></td>
+        <td>${escapeHtml(restoredDate ? snapshot.qualityIssues.join(" · ") : snapshot.note || "")}</td>
+        <td><button class="icon-button" type="button" title="기록 삭제" aria-label="${restoredDate || formatDate(snapshot.createdAt)} 기록 삭제" data-history-delete="${escapeHtml(snapshot.id)}">×</button></td>
       `;
       els.historyRows.append(row);
     });
@@ -13103,20 +13309,21 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       return false;
     }
 
-    let saveContext = null;
+    const saveContext = {
+      authGeneration: cloud.authGeneration,
+      economicStateFingerprint: snapshotSaveEconomicStateFingerprint(),
+      storageKey: activeStorageKey
+    };
+    const sameAccount = () => saveContext.storageKey === activeStorageKey
+      && saveContext.authGeneration === cloud.authGeneration;
+    const sameEconomicState = () => saveContext.economicStateFingerprint === snapshotSaveEconomicStateFingerprint();
     if (heldMarketAssets().length) {
-      saveContext = {
-        authGeneration: cloud.authGeneration,
-        economicStateFingerprint: snapshotSaveEconomicStateFingerprint(),
-        storageKey: activeStorageKey
-      };
       const pricesRefreshed = await initPrices({ createPerformanceObservation: false });
-      if (saveContext.storageKey !== activeStorageKey
-          || saveContext.authGeneration !== cloud.authGeneration) {
+      if (!sameAccount()) {
         alert("가격을 확인하는 동안 사용자 데이터 영역이 변경되어 조회 기록을 저장하지 않았습니다. 현재 계정에서 다시 저장하세요.");
         return false;
       }
-      if (saveContext.economicStateFingerprint !== snapshotSaveEconomicStateFingerprint()) {
+      if (!sameEconomicState()) {
         alert("가격을 확인하는 동안 자산·원장 또는 저장 기록이 변경되어 조회 기록을 저장하지 않았습니다. 변경된 내용을 확인한 뒤 다시 저장하세요.");
         return false;
       }
@@ -13143,12 +13350,11 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
         alert(message);
         return false;
       }
-      if (saveContext && (saveContext.storageKey !== activeStorageKey
-          || saveContext.authGeneration !== cloud.authGeneration)) {
+      if (!sameAccount()) {
         alert("가격을 갱신하는 동안 사용자 데이터 영역이 변경되어 조회 기록을 저장하지 않았습니다. 현재 계정에서 다시 저장하세요.");
         return false;
       }
-      if (saveContext && saveContext.economicStateFingerprint !== snapshotSaveEconomicStateFingerprint()) {
+      if (!sameEconomicState()) {
         alert("가격을 갱신하는 동안 자산·원장 또는 저장 기록이 변경되어 조회 기록을 저장하지 않았습니다. 변경된 내용을 확인한 뒤 다시 저장하세요.");
         return false;
       }
@@ -13158,6 +13364,20 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       }
       readiness = snapshotReadiness();
     }
+    if (!readiness.ok) {
+      alert(readiness.message);
+      return false;
+    }
+
+    const today = seoulSnapshotDate();
+    const sameRestoreState = () => !historyStorage.blocked && sameAccount()
+      && today === seoulSnapshotDate() && sameEconomicState();
+    const restored = monthlyReview ? null : await restoreMissingSnapshots(today, sameRestoreState);
+    if (restored && !sameRestoreState()) {
+      alert("과거 종가를 확인하는 동안 계정·자산·기록 또는 날짜가 바뀌었습니다. 다시 저장하세요.");
+      return false;
+    }
+    readiness = snapshotReadiness();
     if (!readiness.ok) {
       alert(readiness.message);
       return false;
@@ -13184,7 +13404,8 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       note: snapshotNote,
       source: monthlyReview ? "MONTHLY_REVIEW" : "QUICK_SNAPSHOT",
       nextReviewAt,
-      qualityIssues: [...readiness.warnings, ...state.assets
+      qualityIssues: [...(restored?.pending ? [`${RESTORE_PENDING_PREFIX}${restored.pending}`] : []),
+        ...readiness.warnings, ...state.assets
         .filter((asset) => assetType(asset) === "CASH" && asset.cashBalanceKnown === false)
         .map((asset) => `${asset.account || "계좌 미지정"} 예수금 잔액 미확인 · 거래 증감만 포함`)].slice(0, 20),
       typeTotals: Object.fromEntries(
@@ -13204,7 +13425,7 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       const index = state.snapshots.findIndex((item) => item.id === existingMonthlyReview.id);
       if (index >= 0) state.snapshots[index] = normalizeSnapshot(snapshot, index);
     } else {
-      state.snapshots.push(normalizeSnapshot(snapshot));
+      state.snapshots.push(...(restored?.snapshots || []), normalizeSnapshot(snapshot));
     }
     sortSnapshotsCanonical();
     refreshPerformanceObservation({
@@ -13222,7 +13443,10 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
     render();
     const successMessage = monthlyReview
       ? `이번 달 자산 점검을 ${existingMonthlyReview ? "업데이트" : "저장"}했습니다.`
-      : "조회 기록을 저장했습니다.";
+      : ["조회 기록을 저장했습니다.",
+          restored?.snapshots.length ? `빠진 ${restored.snapshots.length}일을 과거 종가로 복원했습니다.` : "",
+          restored?.skipped ? `복원 대기 ${restored.skipped}일은 다음 저장 때 다시 확인합니다.${restored.needsLogin ? " 시장 종가는 로그인 후 조회할 수 있습니다." : ""}` : ""
+        ].filter(Boolean).join(" ");
     showUndoNotice(successMessage, async () => {
       state.snapshots = previousSnapshots;
       state.performanceObservations = previousPerformanceObservations;

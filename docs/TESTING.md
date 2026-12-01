@@ -18,7 +18,7 @@
 | `npm run test:ai` | 상대지표 근거 envelope, 결정론 보고서, 수동 handoff와 AI 응답 거부 계약 검증 |
 | `npm run test:ai-review` | `ASSETTRAIL_AI_REVIEW_V3`가 최신 저장 조회 기록의 계좌별 종목 수량·종가·환율·원화 평가액·저장 당시 계좌명과 CASH·MANUAL만 사용하고, ISA를 별도 분류하며 v1 평가내역을 현재 자산과 결합하지 않는지, allowlist·고정 프롬프트·`generatedAt` 제외 안정 digest·민감정보 경고와 설정 Markdown 내보내기 검증 |
 | `npm run test:history` | 월별 chunk·digest·평면 배열 round-trip, nested snapshot valuation 보존, 변조·256KiB 초과 거부와 IndexedDB 어댑터 계약 검증 |
-| `npm run test:history-race` | 로컬 history 저장 실패·되돌리기·계정 전환과 동기화 중 편집 경합의 원자성·사용자 격리 검증 |
+| `npm run test:history-race` | 조회 기록 저장·되돌리기·계정 전환과 동기화 중 경합, 과거 종가 복원의 휴장일·원장 반영·누락 재시도·계정 전환 검증 |
 | `npm run test:product` | 홈/자산/기록/목표+설정 IA, 월간 점검 같은 달 갱신, Top 1·Top 5와 레거시 화면 비노출·데이터 보존 검증 |
 | `npm run test:stage5` | 일몰한 외부 데이터·ETF·기존 AI 엔진의 저장 호환, 로컬 격리 및 US 티커 운영 CLI 회귀 검증 |
 | `npm run test:investment` | 기존 의사결정·관심종목 데이터가 v9 마이그레이션과 백업에서 보존되고 레거시 편집 화면은 노출되지 않는지 검증 |
