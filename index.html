@@ -7,7 +7,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <title>AssetTrail · 자산 히스토리 & 은퇴 플래너</title>
     <link rel="icon" href="assettrail-mark.svg?v=20260820-vault-v1" type="image/svg+xml" sizes="any">
-    <link rel="stylesheet" href="styles.css?v=20261207-unslop">
+    <link rel="stylesheet" href="styles.css?v=20261207-monthly-history">
   </head>
   <body>
     <div class="app">
@@ -1111,22 +1111,11 @@
           </div>
           <p class="sr-only" id="historyChartDescription">조회 히스토리 차트 설명이 여기에 표시됩니다.</p>
           <canvas id="historyChart" width="1100" height="320" role="img" aria-label="입출금을 포함한 조회 기록 총자산 차트" aria-describedby="historyChartDescription"></canvas>
-          <div class="table-wrap history-table" role="region" aria-label="조회 히스토리 표, 가로로 스크롤 가능" tabindex="0">
-            <table>
-              <caption class="sr-only">저장 시점별 총자산과 직전 기록 대비 변화 목록</caption>
-              <thead>
-                <tr>
-                  <th scope="col">조회 시각</th>
-                  <th class="number" scope="col">총자산</th>
-                  <th class="number" scope="col">직전 대비</th>
-                  <th class="number" scope="col">변동률</th>
-                  <th scope="col">메모</th>
-                  <th class="actions-col" scope="col">관리</th>
-                </tr>
-              </thead>
-              <tbody id="historyRows"></tbody>
-            </table>
+          <div class="history-months-heading" id="historyMonthsHeading" hidden>
+            <h3>월별 조회 기록</h3>
+            <p>선택한 조회 기간에 포함된 각 월의 첫 기록과 최신 기록을 비교합니다. 입출금을 포함한 총자산 변화입니다.</p>
           </div>
+          <div id="historyRows" class="history-months" role="region" aria-label="월별 조회 히스토리" hidden></div>
         </section>
 
         <section class="panel portfolio-panel" data-app-section="LEGACY" hidden>
@@ -1775,12 +1764,6 @@
       </tr>
     </template>
 
-    <template id="emptyHistoryTemplate">
-      <tr>
-        <td colspan="6" class="empty">조회 기록 저장을 누르면 총자산 흐름이 쌓입니다.</td>
-      </tr>
-    </template>
-
     <template id="emptyRealizedTemplate">
       <tr>
         <td colspan="5" class="empty">매도 처리한 기록이 없습니다.</td>
@@ -1799,6 +1782,6 @@
     <script src="ai-report-engine.js?v=20260807-stage5"></script>
     <script src="ai-review-export-engine.js?v=20261013-delayed-fx-save"></script>
     <script src="history-repository.js?v=20260819-history-v1"></script>
-    <script type="module" src="app.js?v=20261207-history-gaps"></script>
+    <script type="module" src="app.js?v=20261207-monthly-history"></script>
   </body>
 </html>

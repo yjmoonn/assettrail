@@ -2,6 +2,7 @@
 // Run from the repository root: node tests/app-unslop-browser.test.mjs
 // No production API, account, price file, or saved browser profile is used.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -39,6 +40,31 @@ const seeded = {
   tradeJournalEntries: [{ id: "review-1", assetId: "krx-etf", name: "KODEX 200", ticker: "069500", type: "KRX", action: "BUY", date: "2026-11-19", reason: "목표 비중에 맞춰 분할 매수", account: "월별 적립식 ISA", status: "OPEN" }],
   retirement: { currentAge: 36, retireAge: 60, lifeAge: 92, currentInvestable: total, monthlyInvest: 1_200_000, monthlySpend: 3_200_000, inflationRate: 2, postReturnRate: 3.5 },
   meta: { lastSavedAt: "2026-10-01T00:00:00Z" }
+};
+
+// A denser history fixture spans a Korean calendar-month boundary, two
+// months with >15 observations, repeated intraday saves and restored closes.
+const monthlyHistory = {
+  ...seeded,
+  snapshots: [
+    { id: "oct-single", createdAt: "2026-10-22T03:00:00Z", total: 140_000_000, source: "QUICK_SNAPSHOT" },
+    ...Array.from({ length: 16 }, (_, index) => ({
+      id: `nov-${index + 1}`, createdAt: new Date(Date.UTC(2026, 10, index + 1, 2)).toISOString(),
+      total: 145_000_000 - index * 200_000, source: "QUICK_SNAPSHOT", note: "11월 기록"
+    })),
+    ...Array.from({ length: 17 }, (_, index) => {
+      const day = Math.floor(index / 3) + 1;
+      const restored = index === 11;
+      return {
+        id: restored ? "daily-close-2026-12-04" : `dec-${index + 1}`,
+        // The first Dec observation is Nov 30 in UTC, but Dec 1 in KST.
+        createdAt: restored ? "2026-12-04T14:59:59.999Z" : new Date(Date.UTC(2026, 11, day, [0, 8, 16][index % 3] - 9, 30)).toISOString(),
+        total: 150_000_000 + index * 400_000,
+        source: index === 16 ? "MONTHLY_REVIEW" : "QUICK_SNAPSHOT",
+        note: index === 16 ? "12월 월간 점검" : "12월 기록"
+      };
+    })
+  ]
 };
 
 const sessions = [
@@ -241,6 +267,47 @@ async function assertStickyNav(page, width, label) {
   await page.evaluate(() => scrollTo(0, 0));
 }
 
+function historyMonth(page, key) {
+  return page.locator(`.history-month[data-history-month="${key}"]`);
+}
+
+async function assertOpenMonth(page, key, count) {
+  const month = historyMonth(page, key);
+  await month.locator("summary").waitFor({ state: "visible" });
+  await page.waitForFunction(({ key, count }) => {
+    const details = document.querySelector(`.history-month[data-history-month="${key}"]`);
+    return details?.open && details.querySelectorAll("[data-history-delete]").length === count;
+  }, { key, count });
+  return month;
+}
+
+async function assertClosedMonth(page, key) {
+  const month = historyMonth(page, key);
+  assert.equal(await month.evaluate((details) => details instanceof HTMLDetailsElement && details.open), false, `${key}: expected a collapsed month`);
+  assert.equal(await month.locator("[data-history-delete]").count(), 0, `${key}: collapsed month must not create record rows`);
+  return month;
+}
+
+async function assertMonthSummary(month, value, change, count) {
+  assert.ok((await month.locator(".history-month-value").innerText()).includes(value.toLocaleString("en-US")));
+  assert.match(await month.locator(".history-month-change").innerText(), change);
+  assert.match(await month.locator(".history-month-count").innerText(), count);
+}
+
+async function historyChartDigest(page) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const data = await page.locator("#historyChart").evaluate((canvas) => canvas.toDataURL());
+  return createHash("sha256").update(data).digest("hex");
+}
+
+async function assertBasicMonthlyGroups(page) {
+  assert.deepEqual(await page.locator(".history-month").evaluateAll((months) => months.map((month) => month.dataset.historyMonth)), ["2026-12", "2026-11"]);
+  const latest = await assertOpenMonth(page, "2026-12", 2);
+  const older = await assertClosedMonth(page, "2026-11");
+  await assertMonthSummary(latest, total, /\+[^\d]*4,504,000[\s\S]*2\.97%/, /2[일회]/);
+  await assertMonthSummary(older, 148_322_600, /\+[^\d]*4,002,600[\s\S]*2\.77%/, /2[일회]/);
+}
+
 try {
   for (const [mode, state] of [["empty", null], ["populated", seeded]]) {
     const fixture = await newFixtureContext(state);
@@ -317,7 +384,8 @@ try {
             }
             assert.equal(await page.locator("#historyChart").isVisible(), Boolean(state));
             assert.equal(await page.locator("#historyChartEmpty").isVisible(), !state);
-            if (state) assert.match(await page.locator("#historyRows").innerText(), /155,924,000/);
+            if (state) await assertBasicMonthlyGroups(page);
+            else assert.equal(await page.locator(".history-month").count(), 0);
             await page.locator("#investmentJournalTab").click();
             await page.evaluate(() => scrollTo(0, 0));
           } else if (view === "GOALS") {
@@ -361,6 +429,86 @@ try {
       assert.ok(external.every((url) => !/firebase|firestore|googleapis|gstatic/i.test(new URL(url).hostname)), `${mode}: production auth/data request attempted`);
     } finally { await context.close(); }
   }
+
+  // Monthly disclosure is a presentation-only view over the same history.
+  // The full-range chart and statistics remain independent of expansion and
+  // batching, while closed months do not mount any individual record rows.
+  const monthly = await newFixtureContext(monthlyHistory);
+  try {
+    for (const width of [1440, 390]) {
+      const { page } = monthly;
+      await page.setViewportSize({ width, height: 900 });
+      // Reload between widths to verify the default month on a fresh render.
+      if (width === 1440) await page.goto(origin);
+      else await page.reload();
+      await waitForPrices(page);
+      await navigate(page, "JOURNAL", width, `monthly-history-${width}`);
+      assert.deepEqual(await page.locator(".history-month").evaluateAll((months) => months.map((month) => month.dataset.historyMonth)), ["2026-12", "2026-11", "2026-10"]);
+
+      const latest = await assertOpenMonth(page, "2026-12", 15);
+      const older = await assertClosedMonth(page, "2026-11");
+      const single = await assertClosedMonth(page, "2026-10");
+      await assertMonthSummary(latest, 156_400_000, /\+[^\d]*6,400,000[\s\S]*4\.27%/, /6일[\s\S]*17회/);
+      await assertMonthSummary(older, 142_000_000, /[-−][^\d]*3,000,000[\s\S]*2\.07%/, /16[일회]/);
+      await assertMonthSummary(single, 140_000_000, /—/, /1[일회]/);
+      assert.match(await page.locator("#historySummary").innerText(), /34회/);
+
+      // Latest-first rows distinguish automatic valuation restores, manually
+      // saved timestamps, and monthly review records, without creating extra
+      // chart points when the visible page size changes.
+      const ids = await latest.locator("[data-history-delete]").evaluateAll((items) => items.map((item) => item.dataset.historyDelete));
+      assert.equal(ids[0], "dec-17");
+      assert.ok(!ids.includes("dec-1"), "first page must be capped to 15 newest observations");
+      assert.match(await latest.locator("tbody").innerText(), /월간 점검/);
+      assert.match(await latest.locator("tbody").innerText(), /직접 저장/);
+      assert.match(await latest.locator("tbody").innerText(), /과거 종가 복원/);
+      if (width <= 430) await assertTouchSize(page, [".history-month > summary", ".history-month [data-history-delete]"], `monthly-history-${width}`);
+
+      // Capture screenshots before taking a canvas baseline: Chromium can
+      // emit resize events for full-page screenshots, which redraw the chart.
+      await capture(page, `monthly-history-default-${width}`);
+      const chartBefore = await historyChartDigest(page);
+      const chartDescriptionBefore = await page.locator("#historyChartDescription").textContent();
+      const summaryBefore = await page.locator("#historySummary").innerText();
+
+      await latest.locator('[data-history-more="2026-12"]').click();
+      await assertOpenMonth(page, "2026-12", 17);
+      assert.equal(await latest.locator("[data-history-delete]").last().getAttribute("data-history-delete"), "dec-1", "the first KST December record must not move into November");
+      assert.match(await latest.locator("tbody").innerText(), /12\.\s*1\./);
+      assert.equal(await latest.locator('[data-history-more="2026-12"]').isVisible(), false);
+
+      // Native summary is keyboard operable; expansion of an older month is
+      // lazy and collapsed rows are removed instead of merely hidden.
+      const olderSummary = older.locator("summary");
+      const markerBefore = await olderSummary.evaluate((element) => getComputedStyle(element, "::after").transform);
+      await olderSummary.focus();
+      await page.keyboard.press("Space");
+      await assertOpenMonth(page, "2026-11", 15);
+      assert.equal(await olderSummary.evaluate((summary) => document.activeElement === summary), true);
+      assert.notEqual(await olderSummary.evaluate((element) => getComputedStyle(element, "::after").transform), markerBefore, "disclosure marker must reflect the expanded state");
+      assert.equal(await historyChartDigest(page), chartBefore, "monthly expansion must not change history chart");
+      assert.equal(await page.locator("#historyChartDescription").textContent(), chartDescriptionBefore);
+      await capture(page, `monthly-history-expanded-${width}`);
+      const expandedChart = await historyChartDigest(page);
+      await page.keyboard.press("Space");
+      await page.waitForFunction(() => !document.querySelector('[data-history-month="2026-11"]').open && !document.querySelector('[data-history-month="2026-11"]').querySelector("[data-history-delete]"));
+      await assertClosedMonth(page, "2026-11");
+
+      assert.equal(await historyChartDigest(page), expandedChart, "monthly collapse must not change history chart");
+      assert.equal(await page.locator("#historySummary").innerText(), summaryBefore, "monthly expansion must not change range summary");
+      await assertPageLayout(page, width, `monthly-history-expanded-${width}`, { onTop: false });
+
+      // Filter first, then recompute month summaries and counts from the chosen
+      // range (November 7 through 16, plus all December observations).
+      await page.locator("#historyRange").selectOption("30D");
+      assert.deepEqual(await page.locator(".history-month").evaluateAll((months) => months.map((month) => month.dataset.historyMonth)), ["2026-12", "2026-11"]);
+      await assertMonthSummary(historyMonth(page, "2026-11"), 142_000_000, /[-−][^\d]*1,800,000[\s\S]*1\.25%/, /10[일회]/);
+      assert.match(await page.locator("#historySummary").innerText(), /27회/);
+      await capture(page, `monthly-history-filtered-${width}`);
+      console.log(`monthly history accordion ${width}px passed`);
+    }
+    assert.deepEqual(monthly.errors, [], "monthly history: browser errors");
+  } finally { await monthly.context.close(); }
 
   // A missing quote must be a visible, explicit state, not a misleading zero.
   const warning = await newFixtureContext(seeded, { missing: true });
