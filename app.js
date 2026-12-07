@@ -7546,9 +7546,22 @@ function shiftSnapshotDate(date, days) {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * SNAPSHOT_DAY_MS).toISOString().slice(0, 10);
 }
 
+function snapshotRestoreAnchorPositions(anchor) {
+  const valuation = anchor?.valuation ? normalizeSnapshotValuation(anchor.valuation) : null;
+  if (!valuation || anchor.qualityIssues?.some((issue) => issue.includes("예수금 잔액 미확인"))) return null;
+  const total = valuation.positions.reduce((sum, position) => sum + position.marketValueKRW, 0);
+  if (!snapshotNumbersClose(total, anchor.total)) return null;
+  for (const [type, value] of Object.entries(anchor.typeTotals || {})) {
+    const typeTotal = valuation.positions.filter((position) => position.assetType === type)
+      .reduce((sum, position) => sum + position.marketValueKRW, 0);
+    if (!snapshotNumbersClose(typeTotal, value)) return null;
+  }
+  return valuation.positions;
+}
+
 function snapshotRestorePositions(date, anchor) {
   if (state.ledgerMeta?.baselineDate && date < state.ledgerMeta.baselineDate) {
-    return anchor?.valuation ? normalizeSnapshotValuation(anchor.valuation)?.positions || null : null;
+    return snapshotRestoreAnchorPositions(anchor);
   }
   const assets = new Map(state.assets.map((asset) => [asset.id, asset]));
   const unconfirmedCashAssetIds = state.assets
@@ -7559,6 +7572,12 @@ function snapshotRestorePositions(date, anchor) {
     unconfirmedCashAssetIds
   });
   if (!projection.ok) return null;
+  // No ledger postings on this historical date are not evidence of a zero
+  // portfolio. Only an explicitly valued empty anchor can establish that.
+  if (!projection.reconciliation?.appliedPostingCount) {
+    const positions = snapshotRestoreAnchorPositions(anchor);
+    return positions?.length === 0 ? positions : null;
+  }
   const saved = new Map((anchor?.valuation?.positions || []).map((position) => [position.assetId, position]));
   const identify = (assetId, assetTypeValue) => {
     const asset = assets.get(assetId);
@@ -7599,7 +7618,11 @@ async function fetchSnapshotRestorePrices(instruments, dates) {
         endDate: dates.endDate,
         instruments: instruments.slice(offset, offset + 8)
       });
-      Object.assign(priceData.sessions, data?.sessions);
+      for (const [market, sessions] of Object.entries(data?.sessions || {})) {
+        if (!Array.isArray(sessions)) continue;
+        priceData.sessions[market] = [...new Set([...(priceData.sessions[market] || []),
+          ...sessions.filter((session) => normalizeDateKey(session) === session)])].sort();
+      }
       Object.assign(priceData.prices, data?.prices);
       priceData.retrievedAt = normalizeStoredDate(data?.retrievedAt) || priceData.retrievedAt;
     } catch {
@@ -7663,8 +7686,12 @@ function buildRestoredSnapshot(date, holdings, data) {
     createdAt: `${date}T14:59:59.999Z`,
     source: "QUICK_SNAPSHOT",
     note: "과거 종가로 복원한 기록",
-    qualityIssues: holdings.filter((asset) => asset.cashBalanceKnown === false)
-      .map((asset) => `${asset.accountName || "계좌 미지정"} 예수금 잔액 미확인 · 거래 증감만 포함`.slice(0, IMPORT_STRING_LIMITS.short)),
+    qualityIssues: [
+      ...(state.ledgerMeta?.baselineDate && date < state.ledgerMeta.baselineDate
+        ? ["원장 기준일 이전 · 직전 저장 보유내역 기준"] : []),
+      ...holdings.filter((asset) => asset.cashBalanceKnown === false)
+        .map((asset) => `${asset.accountName || "계좌 미지정"} 예수금 잔액 미확인 · 거래 증감만 포함`.slice(0, IMPORT_STRING_LIMITS.short))
+    ],
     total,
     typeTotals,
     valuation
@@ -7677,15 +7704,34 @@ async function restoreMissingSnapshots(today, stillCurrent) {
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   const occupiedDates = new Set(state.snapshots.map((snapshot) => seoulSnapshotDate(snapshot.createdAt)));
   const occupiedIds = new Set(state.snapshots.map((snapshot) => snapshot.id));
-  const anchor = directSnapshots.findLast((snapshot) => seoulSnapshotDate(snapshot.createdAt) < today);
-  const lastQuick = directSnapshots.findLast((snapshot) => snapshot.source === "QUICK_SNAPSHOT");
-  const pending = lastQuick?.qualityIssues?.find((issue) => issue.startsWith(RESTORE_PENDING_PREFIX))
-    ?.slice(RESTORE_PENDING_PREFIX.length);
-  const startDates = [anchor && shiftSnapshotDate(seoulSnapshotDate(anchor.createdAt), 1), pending]
-    .filter((date) => date && normalizeDateKey(date) === date).sort();
-  const startDate = startDates[0];
   const result = { snapshots: [], pending: null, skipped: 0, needsLogin: false };
-  if (!startDate || startDate >= today) return result;
+  // A newer direct record must never hide holes between earlier records.
+  // Discover gaps from the first direct record, including ones left by the
+  // previous restore policy. Existing direct/restored days stay immutable.
+  const firstDirect = directSnapshots.find((snapshot) => seoulSnapshotDate(snapshot.createdAt) < today);
+  if (!firstDirect) return result;
+  let startDate = shiftSnapshotDate(seoulSnapshotDate(firstDirect.createdAt), 1);
+  while (startDate < today && occupiedDates.has(startDate)) startDate = shiftSnapshotDate(startDate, 1);
+  if (startDate >= today) return result;
+
+  // Avoid requesting price history for a legacy interval in which neither a
+  // dated ledger nor a trustworthy prior valuation can establish holdings.
+  // Count those days as pending without creating false zero-valued records.
+  const ledgerStart = normalizeDateKey(state.ledgerMeta?.baselineDate)
+    || state.events.map((event) => normalizeDateKey(event.tradeDate)).filter(Boolean).sort()[0];
+  const valuedAnchor = directSnapshots.find((snapshot) => seoulSnapshotDate(snapshot.createdAt) < today
+    && snapshotRestoreAnchorPositions(snapshot) !== null);
+  const evidenceStart = [ledgerStart, valuedAnchor && shiftSnapshotDate(seoulSnapshotDate(valuedAnchor.createdAt), 1), today]
+    .filter(Boolean).sort()[0];
+  if (startDate < evidenceStart) {
+    const days = (Date.parse(`${evidenceStart}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / SNAPSHOT_DAY_MS;
+    const occupied = [...occupiedDates].filter((date) => date >= startDate && date < evidenceStart).length;
+    result.skipped = Math.max(0, days - occupied);
+    if (result.skipped) result.pending = startDate;
+    startDate = evidenceStart;
+    while (startDate < today && occupiedDates.has(startDate)) startDate = shiftSnapshotDate(startDate, 1);
+    if (startDate >= today) return result;
+  }
   const available = IMPORT_LIMITS.snapshots - state.snapshots.length - 1;
   const endDate = shiftSnapshotDate(today, -1);
   const changeDates = new Set(state.events.flatMap((event) => [event.tradeDate, event.settlementDate, event.auditDate]));
@@ -7712,9 +7758,11 @@ async function restoreMissingSnapshots(today, stillCurrent) {
         if (asset.assetType === "US") instruments.add("FX:USDKRW");
       }
     }
+    if (!dates.size) continue;
     result.needsLogin ||= instruments.size > 0 && !userUid;
-    const data = available > result.snapshots.length
-      ? await fetchSnapshotRestorePrices([...instruments], { startDate: first, endDate: last, userUid, authGeneration })
+    const recoverableDates = [...dates].filter(([, holdings]) => holdings !== null).map(([date]) => date);
+    const data = recoverableDates.length && available > result.snapshots.length
+      ? await fetchSnapshotRestorePrices([...instruments], { startDate: recoverableDates[0], endDate: recoverableDates.at(-1), userUid, authGeneration })
       : null;
     if (!stillCurrent()) break;
     for (const [date, dateHoldings] of dates) {

@@ -102,9 +102,19 @@ window.eval(`${readFileSync("app.js", "utf8")}
       cloud.user = { uid: "test-account" };
       cloud.getHistoricalPrices = fetcher;
     },
+    seedOlderGaps(snapshots, fetcher, ledgerStart = "2026-09-29") {
+      replaceState(migrateState({
+        assets: [{ id: "kr", name: "국내", type: "KRX", ticker: "005930", quantity: 2, averagePrice: 1000 }],
+        snapshots,
+        meta: { lastSavedAt: ledgerStart + "T10:00:00Z" }
+      }));
+      cloud.user = { uid: "test-account" };
+      cloud.getHistoricalPrices = fetcher;
+    },
     setFetcher(fetcher) { cloud.getHistoricalPrices = fetcher; },
     changeAccount() { cloud.authGeneration += 1; },
     saved() { return JSON.stringify(state.snapshots); },
+    previewRestore(today) { return restoreMissingSnapshots(today, () => true); },
     showHistory() { setActiveView("JOURNAL"); renderHistory(); },
     latestAiReview() { return latestAiReviewSnapshot()?.id; },
     ready() { return historyStorage.ready && priceBook.loaded; },
@@ -169,5 +179,181 @@ await waitFor(() => !api.busy());
 assert.equal(api.saved(), beforeRace);
 assert.match(alerts.at(-1), /계정·자산·기록 또는 날짜가 바뀌었습니다/);
 
+// Old holes must be found even if a later direct record exists and no previous
+// pending marker is present. Use many occupied dates so only three gaps need
+// to be restored, including one which cannot yet be valued on the first pass.
+now = initialNow;
+currentPrices.finalCloseCertificate.marketSessions = { KRX: "2026-11-30", US: "2026-11-27", FX: "2026-11-27" };
+currentPrices.prices.KRX["005930"].date = "2026-11-30";
+currentPrices.prices.US.NVDA.date = "2026-11-27";
+currentPrices.fx.USDKRW.date = "2026-11-27";
+alerts.length = 0;
+const oldMissingDates = new Set(["2026-09-30", "2026-10-15", "2026-11-10"]);
+const oldSnapshots = [];
+const oldSessions = [];
+const oldCloses = {};
+for (let ms = Date.parse("2026-09-29T00:00:00Z"); ms <= Date.parse("2026-11-29T00:00:00Z"); ms += 86_400_000) {
+  const date = new Date(ms).toISOString().slice(0, 10);
+  if (![0, 6].includes(new Date(ms).getUTCDay())) {
+    oldSessions.push(date);
+    oldCloses[date] = 1000 + oldSessions.length;
+  }
+  if (oldMissingDates.has(date)) continue;
+  const alreadyRestored = date === "2026-10-01";
+  oldSnapshots.push({
+    id: alreadyRestored ? `daily-close-${date}` : `manual-${date}`,
+    source: date === "2026-11-02" ? "MONTHLY_REVIEW" : "QUICK_SNAPSHOT",
+    createdAt: alreadyRestored ? `${date}T14:59:59.999Z` : `${date}T10:00:00Z`,
+    note: alreadyRestored ? "이미 복원됨" : `기존 ${date} 기록`,
+    total: 7777
+  });
+}
+oldSnapshots.push({ id: "additional-manual-same-day", source: "QUICK_SNAPSHOT", createdAt: "2026-11-29T12:00:00Z", total: 8888 });
+const originalCloses = { ...oldCloses };
+delete oldCloses["2026-10-15"];
+const oldRequests = [];
+api.seedOlderGaps(oldSnapshots, async (request) => {
+  oldRequests.push(request);
+  return { data: { retrievedAt: initialNow, sessions: { KRX: oldSessions }, prices: { "KRX:005930": oldCloses } } };
+});
+const previousSnapshotsById = new Map(saved().map((entry) => [entry.id, entry]));
+const getOldSnapshot = (date) => saved().find((entry) => entry.id === `daily-close-${date}`);
+function assertOriginalSnapshotsUnchanged() {
+  const entries = saved();
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  assert.equal(byId.size, entries.length, "No snapshot ID may be duplicated");
+  for (const [id, previous] of previousSnapshotsById) assert.deepEqual(byId.get(id), previous, `Existing snapshot ${id} changed`);
+  assert.equal(entries.filter((entry) => entry.id.startsWith("daily-close-")).length,
+    1 + [...oldMissingDates].filter((date) => getOldSnapshot(date)).length,
+    "Only initially missing dates may receive new restored records");
+}
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+assert.equal(oldRequests.length, 1, "A recent direct record must not hide older missing dates");
+assert.equal(oldRequests[0].startDate, "2026-09-30");
+assert.ok(oldRequests[0].endDate >= "2026-11-10");
+assert.deepEqual([...oldRequests[0].instruments], ["KRX:005930"]);
+assert.equal(getOldSnapshot("2026-09-30").total, 2 * originalCloses["2026-09-30"]);
+assert.equal(getOldSnapshot("2026-10-15"), undefined);
+assert.equal(getOldSnapshot("2026-11-10").total, 2 * originalCloses["2026-11-10"]);
+assertOriginalSnapshotsUnchanged();
+assert.match(window.document.querySelector("#appNotice").textContent, /복원 대기 1일/);
+const previouslyRestored = ["2026-09-30", "2026-11-10"].map((date) => getOldSnapshot(date));
+
+// Retrying on the same day should request from the remaining gap, preserve
+// successful past records, and add a distinct manual observation as usual.
+oldCloses["2026-10-15"] = originalCloses["2026-10-15"];
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+assert.equal(oldRequests.length, 2);
+assert.equal(oldRequests[1].startDate, "2026-10-15");
+assert.equal(getOldSnapshot("2026-10-15").total, 2 * originalCloses["2026-10-15"]);
+assert.deepEqual(["2026-09-30", "2026-11-10"].map((date) => getOldSnapshot(date)), previouslyRestored);
+assertOriginalSnapshotsUnchanged();
+assert.doesNotMatch(window.document.querySelector("#appNotice").textContent, /복원 대기/);
+
+const completeBefore = saved();
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+assert.equal(oldRequests.length, 2, "No historical API call when dates are already occupied");
+const completeAfter = saved();
+assert.equal(completeAfter.length, completeBefore.length + 1, "A repeated manual save remains a separate record");
+assertOriginalSnapshotsUnchanged();
+for (const previous of completeBefore) assert.deepEqual(completeAfter.find((entry) => entry.id === previous.id), previous);
+
+// The old manual total alone does not establish historical holdings before
+// the ledger baseline. Leave the unverifiable pre-ledger gap pending, but use
+// actual opening postings to restore the October and November gaps.
+const preLedgerRequests = [];
+api.seedOlderGaps(oldSnapshots, async (request) => {
+  preLedgerRequests.push(request);
+  return { data: { retrievedAt: initialNow, sessions: { KRX: oldSessions }, prices: { "KRX:005930": originalCloses } } };
+}, "2026-10-02");
+const preLedgerBefore = saved();
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+assert.equal(preLedgerRequests.length, 1);
+assert.equal(preLedgerRequests[0].startDate, "2026-10-15", "No price fetch for unverifiable pre-ledger dates");
+assert.equal(getOldSnapshot("2026-09-30"), undefined, "Legacy total without holdings is not a zero-valued or estimated portfolio");
+assert.equal(getOldSnapshot("2026-10-15").total, 2 * originalCloses["2026-10-15"]);
+assert.equal(getOldSnapshot("2026-11-10").total, 2 * originalCloses["2026-11-10"]);
+assert.match(window.document.querySelector("#appNotice").textContent, /복원 대기 1일/);
+for (const previous of preLedgerBefore) assert.deepEqual(saved().find((entry) => entry.id === previous.id), previous);
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+assert.equal(preLedgerRequests.length, 1, "Do not repeatedly fetch prices for a gap lacking holdings evidence");
+assert.equal(getOldSnapshot("2026-09-30"), undefined);
+assert.match(window.document.querySelector("#appNotice").textContent, /복원 대기 1일/);
+
+// A trusted stored valuation CAN establish an earlier holding quantity. The
+// restored day must use those historical holdings, not today's 2 shares.
+const valuedAnchorPrice = originalCloses["2026-09-29"];
+const valuedSnapshots = oldSnapshots.map((snapshot) => snapshot.id === "manual-2026-09-29" ? {
+  ...snapshot,
+  total: 3 * valuedAnchorPrice,
+  typeTotals: { KRX: 3 * valuedAnchorPrice },
+  valuation: {
+    schemaVersion: "assettrail.snapshot-valuation.v2",
+    priceBookGeneratedAt: "2026-09-29T08:00:00Z",
+    priceBasis: "UNADJUSTED_CLOSE",
+    distributionTreatment: "EXCLUDED",
+    valuationTiming: "LATEST_COMPLETED_SESSION",
+    fx: {},
+    positions: [{ assetId: "kr", assetType: "KRX", accountClass: "GENERAL", accountName: "과거 계좌", ticker: "005930",
+      valuationMode: "FINAL_CLOSE", sessionStatus: "FINAL_CLOSE", quantity: 3, appliedPrice: valuedAnchorPrice,
+      priceCurrency: "KRW", priceAsOf: "2026-09-29", marketValueKRW: 3 * valuedAnchorPrice }]
+  }
+} : snapshot);
+api.seedOlderGaps(valuedSnapshots, async () => ({
+  data: { retrievedAt: initialNow, sessions: { KRX: oldSessions }, prices: { "KRX:005930": originalCloses } }
+}), "2026-10-02");
+const valuedBefore = saved();
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+const earlyRestored = getOldSnapshot("2026-09-30");
+assert.equal(earlyRestored.total, 3 * originalCloses["2026-09-30"]);
+assert.equal(earlyRestored.valuation.positions[0].quantity, 3);
+assert.equal(earlyRestored.valuation.positions[0].accountName, "과거 계좌");
+assert.ok(earlyRestored.qualityIssues.some((issue) => issue.includes("원장 기준일 이전")));
+assert.equal(getOldSnapshot("2026-10-15").total, 2 * originalCloses["2026-10-15"]);
+assert.doesNotMatch(window.document.querySelector("#appNotice").textContent, /복원 대기/);
+for (const previous of valuedBefore) assert.deepEqual(saved().find((entry) => entry.id === previous.id), previous);
+
+// A manual-only anchor needs no historical API, but must reconcile to its
+// stored total and must not contain an unconfirmed cash balance.
+const cashAnchor = {
+  id: "cash-anchor", source: "QUICK_SNAPSHOT", createdAt: "2026-09-29T10:00:00Z", total: 4200, typeTotals: { CASH: 4200 },
+  valuation: { schemaVersion: "assettrail.snapshot-valuation.v2", priceBookGeneratedAt: null, priceBasis: "NOT_APPLICABLE",
+    distributionTreatment: "NOT_APPLICABLE", valuationTiming: "MANUAL_AMOUNT_ONLY", fx: {},
+    positions: [{ assetId: "prior-cash", assetType: "CASH", accountClass: "GENERAL", accountName: "이전 현금",
+      valuationMode: "MANUAL_AMOUNT", marketValueKRW: 4200 }] }
+};
+let manualOnlyRequests = 0;
+const unexpectedHistoricalFetch = async () => { manualOnlyRequests += 1; return { data: {} }; };
+for (const { snapshot, expected } of [
+  { snapshot: cashAnchor, expected: 4200 },
+  { snapshot: { ...cashAnchor, total: 1 }, expected: null },
+  { snapshot: { ...cashAnchor, qualityIssues: ["이전 현금 예수금 잔액 미확인 · 거래 증감만 포함"] }, expected: null }
+]) {
+  api.seedOlderGaps([snapshot], unexpectedHistoricalFetch, "2026-10-02");
+  const preview = await api.previewRestore("2026-10-01");
+  if (expected !== null) {
+    assert.equal(preview.snapshots.length, 1);
+    assert.equal(preview.snapshots[0].total, expected);
+    assert.ok(preview.snapshots[0].qualityIssues.some((issue) => issue.includes("원장 기준일 이전")));
+    assert.equal(preview.pending, null);
+  } else {
+    assert.equal(preview.snapshots.length, 0);
+    assert.equal(preview.pending, "2026-09-30");
+  }
+}
+assert.equal(manualOnlyRequests, 0);
+
 window.close();
-console.log("Snapshot restoration, missing-day retry, holidays, and account races passed.");
+console.log("Snapshot restoration, older gaps, missing-day retry, holidays, and account races passed.");
