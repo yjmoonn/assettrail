@@ -1,7 +1,7 @@
 /* ============================================================
    AssetTrail · Design Tokens
-   개인 자산·투자 관리 웹 앱 — 모던 / 미니멀 / 신뢰감 있는 금융 톤
-   라이트 모드 기본 + 다크 모드 대응
+   개인 자산 원장 — 정확하고 담백한 기록 도구
+   라이트 모드 기본, 기존 다크 토큰 호환
    GitHub Pages 정적 환경(바닐라 CSS)에 그대로 적용 가능
    ============================================================ */
 
@@ -19,16 +19,16 @@
   --blue-900: #1e3a8a;
 
   /* ---- Neutral / Slate (중립) — anchor 900 = ink ---- */
-  --slate-50:  #f8fafc;
-  --slate-100: #f1f5f9;
-  --slate-200: #e2e8f0;   /* line */
+  --slate-50:  #f7f8fa;
+  --slate-100: #f1f3f5;
+  --slate-200: #e2e5e9;   /* line */
   --slate-300: #cbd5e1;   /* line-strong */
   --slate-400: #94a3b8;
-  --slate-500: #64748b;   /* muted text */
+  --slate-500: #5c6a7b;   /* subdued text; accessible on all light surfaces */
   --slate-600: #475569;
-  --slate-700: #334155;   /* slate text */
+  --slate-700: #475569;   /* slate text */
   --slate-800: #1e293b;
-  --slate-900: #0f172a;   /* ink */
+  --slate-900: #111827;   /* ink */
   --slate-950: #020617;
 
   /* ---- Semantic — 상승 / 하락 / 주의 / 정보 / 보조강조 ---- */
@@ -51,10 +51,10 @@
   --color-accent-text:   var(--accent2-700);
 
   /* ---- Surfaces & Background (배경·표면) ---- */
-  --bg:        #f4f8fc;
+  --bg:        #f7f8fa;
   --surface:   #ffffff;
-  --surface-2: #f8fafc;
-  --surface-3: #eef4fb;
+  --surface-2: #f1f3f5;
+  --surface-3: #e9ecef;
 
   /* ---- Text (텍스트) ---- */
   --text-strong: var(--slate-900);  /* ink — 제목·금액 */
@@ -65,6 +65,7 @@
   /* ---- Borders & Lines ---- */
   --line:        var(--slate-200);
   --line-strong: var(--slate-300);
+  --control-line: #8993a1;
   --brand:       var(--blue-600);
   --brand-hover: var(--blue-700);
   --brand-soft:  var(--blue-50);
@@ -73,8 +74,8 @@
   --font-sans: "Pretendard Variable", Pretendard, -apple-system, "Segoe UI", "Malgun Gothic", Arial, sans-serif;
   --font-mono: "SFMono-Regular", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
 
-  --fs-display: 48px;  --lh-display: 1.05;  --ls-display: -0.02em;
-  --fs-h1: 34px;       --lh-h1: 1.1;        --ls-h1: -0.01em;
+  --fs-display: 40px;  --lh-display: 1.1;   --ls-display: -0.02em;
+  --fs-h1: 28px;       --lh-h1: 1.2;        --ls-h1: 0;
   --fs-h2: 20px;       --lh-h2: 1.2;        /* 2026-07 밀도형(방향 B) 기준으로 24→20 조정 */
   --fs-h3: 18px;       --lh-h3: 1.3;
   --fs-body-lg: 17px;  --lh-body-lg: 1.6;
@@ -82,13 +83,13 @@
   --fs-body-sm: 14px;  --lh-body-sm: 1.5;
   --fs-caption: 13px;  --lh-caption: 1.45;
   --fs-caption-sm: 12px; --lh-caption-sm: 1.4;
-  --fs-label: 11px;    --lh-label: 1.2;     --ls-label: 0.06em;
+  --fs-label: 12px;    --lh-label: 1.4;     --ls-label: 0;
 
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
-  --fw-bold: 700;
-  --fw-heavy: 800;
+  --fw-bold: 600;
+  --fw-heavy: 600;
 
   /* 금액·등락률 등 표(tabular) 숫자 */
   --num-feature: tabular-nums lining-nums;
@@ -107,24 +108,28 @@
   --space-20: 80px;
 
   /* ---- Radii ---- */
-  --radius-sm: 12px;
-  --radius-md: 18px;
-  --radius-lg: 24px;
-  --radius-xl: 28px;
+  --radius-tag: 6px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
+  --radius-sm: var(--radius-control);
+  --radius-md: var(--radius-card);
+  --radius-lg: var(--radius-panel);
+  --radius-xl: var(--radius-panel);
   --radius-pill: 999px;
 
   /* ---- Containers ---- */
   --container-xl: 1440px;
   --container-lg: 1280px;
-  --content-pad: 28px;
+  --content-pad: 24px;
 
-  /* ---- Shadows (cool slate-tinted) ---- */
-  --shadow-xs:   0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-flat: 0 10px 26px rgba(15, 23, 42, 0.05);
-  --shadow-soft: 0 18px 42px rgba(15, 23, 42, 0.07);
-  --shadow:      0 24px 60px rgba(15, 23, 42, 0.10);
-  --ring:        0 0 0 4px rgba(37, 99, 235, 0.13);
-  --focus-ring:  0 0 0 3px rgba(37, 99, 235, 0.26);
+  /* ---- Depth: quiet hairlines; shadow only for floating surfaces ---- */
+  --shadow-xs:   0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-flat: none;
+  --shadow-soft: none;
+  --shadow:      0 8px 24px rgba(0, 0, 0, 0.10);
+  --ring:        0 0 0 2px var(--blue-700);
+  --focus-ring:  0 0 0 2px var(--surface);
   --focus-outline: var(--blue-700);
 
   /* ---- Controls ---- */
@@ -135,17 +140,17 @@
   --dur-fast: 120ms;
   --dur-base: 160ms;
   --dur-slow: 240ms;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-inout: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-inout: var(--ease-out);
 
   /* ---- Legacy aliases — 기존 styles.css 변수 호환 (수정 불필요) ---- */
   --ink:    var(--slate-900);   /* 제목·금액 */
   --slate:  var(--slate-700);   /* 본문 */
   --muted:  var(--slate-500);   /* 보조·캡션 */
-  --green:  var(--up-600);   --green-2: var(--up-50);
+  --green:  var(--up-700);   --green-2: var(--up-50);
   --blue:   var(--blue-600);  --blue-2:  var(--blue-50);
-  --red:    var(--down-600);  --red-2:   var(--down-50);
-  --amber:  var(--warn-600);  --amber-2: var(--warn-50);
+  --red:    var(--down-700);  --red-2:   var(--down-50);
+  --amber:  var(--warn-800);  --amber-2: var(--warn-50);
   --violet: var(--accent2-600);
 }
 
@@ -166,6 +171,7 @@
 
   --line:        #1e2a40;
   --line-strong: #2b3a55;
+  --control-line: #64748b;
   --brand:       var(--blue-500);
   --brand-hover: var(--blue-400);
   --brand-soft:  rgba(59, 130, 246, 0.14);

@@ -7,7 +7,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <title>AssetTrail · 자산 히스토리 & 은퇴 플래너</title>
     <link rel="icon" href="assettrail-mark.svg?v=20260820-vault-v1" type="image/svg+xml" sizes="any">
-    <link rel="stylesheet" href="styles.css?v=20261013-fx-details">
+    <link rel="stylesheet" href="styles.css?v=20261207-unslop">
   </head>
   <body>
     <div class="app">
@@ -15,10 +15,10 @@
         <div class="brand-block">
           <p class="eyebrow"><img class="brand-mark" src="assettrail-mark.svg?v=20260820-vault-v1" width="28" height="28" alt=""><span>AssetTrail</span></p>
           <h1 id="pageTitle">나의 자산</h1>
-          <p class="topbar-copy" id="pageSubtitle">현재 자산, 지난 기록 이후 변화, 은퇴 목표까지의 거리를 확인하세요.</p>
+          <p class="topbar-copy" id="pageSubtitle">현재 자산과 지난 기록 이후의 변화, 은퇴 목표까지의 거리</p>
         </div>
         <div class="top-actions" aria-label="앱 상태 및 작업">
-          <div class="status-cluster">
+          <div class="status-cluster" role="status" aria-atomic="false">
             <span class="sync-status" id="priceStatus">가격 대기</span>
             <span class="sync-status" id="syncStatus">이 기기에 저장됨</span>
             <span class="sync-status" id="syncDetail" hidden>저장 대기</span>
@@ -42,25 +42,25 @@
           <div class="hero-main">
             <span class="hero-kicker">현재 총자산</span>
             <strong id="totalAsset" class="hero-total">₩0</strong>
+            <small id="assetCount" class="hero-count">0개 자산</small>
             <div class="hero-change-row">
-              <span class="hero-chip" id="lastDeltaChip"><span class="hero-chip-label">직전 기록 대비 자산 증감 · 입출금 포함</span><strong id="lastDeltaRate">0.00%</strong><small id="lastDelta">₩0</small></span>
-              <span class="hero-chip" id="firstDeltaChip"><span class="hero-chip-label">첫 기록 대비 자산 증감 · 입출금 포함</span><strong id="firstDeltaRate">0.00%</strong></span>
-              <small id="firstDelta" class="sr-only">₩0</small>
-              <small id="assetCount" class="hero-count">0개 자산</small>
+              <span class="hero-chip" id="lastDeltaChip"><span class="hero-chip-label">직전 기록 대비</span><strong id="lastDeltaRate">비교 기록 없음</strong><small id="lastDelta" hidden></small></span>
+              <span class="hero-chip" id="firstDeltaChip"><span class="hero-chip-label">첫 기록 대비</span><strong id="firstDeltaRate">비교 기록 없음</strong><small id="firstDelta" hidden></small></span>
             </div>
+            <p class="hero-comparison-note">입출금을 포함한 자산 변화 · 투자 수익률과 구분</p>
           </div>
           <div class="hero-trend">
             <div class="hero-trend-head">
-              <span class="hero-trend-title">최근 12회 조회 추이</span>
+              <span class="hero-trend-title">최근 12회 조회 추이 <small>원</small></span>
               <div class="hero-actions">
-                <button class="primary-button" id="dashboardSnapshotBtn" type="button">이번 달 점검 저장</button>
                 <button class="ghost-button" id="dashboardAssetBtn" type="button" data-go-view="ASSETS" data-open-asset-form="true">새 자산 등록</button>
               </div>
             </div>
             <div class="hero-spark-wrap">
-              <canvas id="heroSparkline" class="hero-sparkline" aria-hidden="true"></canvas>
-              <p class="hero-spark-empty" id="heroSparklineEmpty" hidden>자산 기록을 남기면 추이가 표시됩니다.</p>
+              <canvas id="heroSparkline" class="hero-sparkline" role="img" aria-label="저장한 총자산 조회 기록 추이" aria-describedby="heroSparklineDescription" hidden></canvas>
+              <p class="hero-spark-empty" id="heroSparklineEmpty">조회 기록을 2회 저장하면 자산 추이가 표시됩니다.</p>
             </div>
+            <p class="hero-trend-description" id="heroSparklineDescription" hidden></p>
           </div>
         </section>
 
@@ -130,7 +130,7 @@
               </div>
               <p class="goal-empty-guide" id="dashboardGoalGuide" hidden>아직 은퇴 계획을 입력하지 않았어요. 목표 화면에서 나이와 월 지출을 입력하면 여기에 진행률이 표시됩니다.</p>
               <strong id="dashboardGoalProgress" class="goal-progress-value">계산 대기</strong>
-              <div class="goal-progress-track"><span class="goal-progress-fill" id="dashboardGoalBar"></span></div>
+              <div class="goal-progress-track" role="progressbar" aria-label="은퇴 목표 자산 달성률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="goal-progress-fill" id="dashboardGoalBar"></span></div>
               <div class="goal-stats">
                 <div><span>남은 금액</span><strong id="retireGap">₩0</strong></div>
                 <div><span>은퇴까지</span><strong id="retireGapLabel">계산 대기</strong></div>
@@ -140,7 +140,6 @@
           <article class="journey-card monthly-review-card" aria-labelledby="dashboardMonthlyReviewTitle">
             <div class="monthly-review-head">
               <div>
-                <span class="card-kicker">Monthly review</span>
                 <h3 id="dashboardMonthlyReviewTitle">이번 달 자산 점검</h3>
               </div>
               <strong class="monthly-review-label" id="dashboardMonthlyReviewLabel">점검 준비</strong>
@@ -158,15 +157,19 @@
                 <input id="dashboardNextReviewDate" type="date">
               </label>
               <section aria-label="상위 1개 포지션 비중">
-                <span>Top 1</span>
-                <strong id="dashboardTop1Weight">0.0%</strong>
+                <span>상위 1개 비중</span>
+                <strong id="dashboardTop1Weight">—</strong>
                 <small id="dashboardTop1Name">포지션 없음</small>
               </section>
               <section aria-label="상위 5개 포지션 비중">
-                <span>Top 5</span>
-                <strong id="dashboardTop5Weight">0.0%</strong>
+                <span>상위 5개 비중</span>
+                <strong id="dashboardTop5Weight">—</strong>
                 <small>계좌를 합친 경제적 포지션 기준</small>
               </section>
+            </div>
+            <div class="monthly-review-actions">
+              <p id="dashboardMonthlyReviewSaveHint">같은 달에 다시 저장하면 기존 월간 기록을 갱신합니다.</p>
+              <button class="primary-button" id="dashboardSnapshotBtn" type="button" aria-describedby="dashboardMonthlyReviewSaveHint" hidden>이번 달 점검 저장</button>
             </div>
           </article>
           <div class="dashboard-modules">
@@ -503,7 +506,7 @@
             <div class="notice" id="priceAlert" hidden></div>
             <div class="notice ops-status" id="opsStatus" hidden></div>
 
-            <div class="table-wrap asset-table-wrap" id="assetTableWrap">
+            <div class="table-wrap asset-table-wrap" id="assetTableWrap" role="region" aria-label="자산 원장 표" tabindex="0">
               <table>
                 <caption class="sr-only">보유 자산별 수량, 평가금액, 평가손익과 거래 관리 목록</caption>
                 <thead>
@@ -895,7 +898,7 @@
 
             <div class="ledger-reconciliation" id="ledgerReconciliation" role="status" aria-live="polite"></div>
             <div class="ledger-event-summary" id="ledgerEventSummary"></div>
-            <div class="table-wrap ledger-event-table">
+            <div class="table-wrap ledger-event-table" role="region" aria-label="거래 및 현금흐름 원장 표, 가로로 스크롤 가능" tabindex="0">
               <table>
                 <caption class="sr-only">거래 및 현금흐름 원장</caption>
                 <thead>
@@ -925,7 +928,7 @@
             <p class="field-help">US 실현손익은 매도 시점 입력 환율로 매도금액과 취득원가를 함께 환산한 주가손익이며, 환차손익은 포함하지 않습니다.</p>
             <div class="realized-summary" id="realizedSummary"></div>
             <div class="realized-chart" id="realizedChart" role="img" aria-label="월별 실현손익 차트"></div>
-            <div class="table-wrap realized-table">
+            <div class="table-wrap realized-table" role="region" aria-label="실현손익 거래 표" tabindex="0">
               <table>
                 <caption class="sr-only">매도 거래별 매도금액과 실현손익 목록</caption>
                 <thead>
@@ -1026,6 +1029,11 @@
                   <strong id="performanceExcessReturn">—</strong>
                 </article>
               </div>
+              <div class="performance-chart-legend" id="performanceChartLegend" aria-label="차트 범례" hidden>
+                <span class="chart-legend-portfolio">포트폴리오</span>
+                <span class="chart-legend-benchmark" id="performanceChartBenchmarkLegend" hidden></span>
+              </div>
+              <p class="performance-chart-empty" id="performanceChartEmpty" hidden>검증된 기간 수익률을 표시할 수 없습니다</p>
               <canvas id="performanceChart" width="1100" height="300" role="img" aria-label="선택 기간 포트폴리오 누적 성과 차트" aria-describedby="performanceChartDescription"></canvas>
             </section>
 
@@ -1072,7 +1080,7 @@
           <div class="panel-header">
             <div>
               <h2>조회 히스토리</h2>
-              <p>저장된 조회 시점 기준으로 총자산과 변동률을 비교합니다.</p>
+              <p>조회 시점별 총자산과 변동률 · 입출금 포함</p>
             </div>
             <button class="ghost-button" id="clearHistoryBtn" type="button">히스토리 비우기</button>
           </div>
@@ -1102,8 +1110,8 @@
             <button class="primary-button" type="button" data-go-view="ASSETS">자산에서 기록 시작</button>
           </div>
           <p class="sr-only" id="historyChartDescription">조회 히스토리 차트 설명이 여기에 표시됩니다.</p>
-          <canvas id="historyChart" width="1100" height="320" aria-label="자산 히스토리 차트" aria-describedby="historyChartDescription"></canvas>
-          <div class="table-wrap history-table">
+          <canvas id="historyChart" width="1100" height="320" role="img" aria-label="입출금을 포함한 조회 기록 총자산 차트" aria-describedby="historyChartDescription"></canvas>
+          <div class="table-wrap history-table" role="region" aria-label="조회 히스토리 표, 가로로 스크롤 가능" tabindex="0">
             <table>
               <caption class="sr-only">저장 시점별 총자산과 직전 기록 대비 변화 목록</caption>
               <thead>
@@ -1392,12 +1400,32 @@
             <button class="primary-button" id="syncAssetsBtn" type="button">현재 총자산 반영</button>
           </div>
 
-          <div class="retirement-progress" aria-label="은퇴 목표 진행률">
-            <div>
-              <span>목표 진행률</span>
-              <strong id="retirementProgressLabel">0%</strong>
+          <div class="retirement-progress" aria-label="은퇴 목표 요약">
+            <div class="retirement-progress-heading">
+              <div class="retirement-progress-value">
+                <span>목표 진행률</span>
+                <strong id="retirementProgressLabel">계산 대기</strong>
+              </div>
+              <strong id="targetStatus">계산 대기</strong>
             </div>
-            <div class="progress-track"><span id="retirementProgressBar"></span></div>
+            <div class="progress-track" role="progressbar" aria-label="은퇴 목표 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuetext="계산 대기"><span id="retirementProgressBar"></span></div>
+            <dl class="retirement-amounts">
+              <div>
+                <dt>현재 투자 가능 자산</dt>
+                <dd id="retirementCurrentAssets">계산 대기</dd>
+              </div>
+              <div class="retirement-amount-target">
+                <dt>은퇴 시점 필요 자산</dt>
+                <dd>
+                  <strong id="requiredNestEgg">계산 대기</strong>
+                  <small id="requiredSpendInfo">은퇴 가정 기준</small>
+                </dd>
+              </div>
+              <div>
+                <dt>목표까지의 차이</dt>
+                <dd id="targetStatusDetail">계산 대기</dd>
+              </div>
+            </dl>
           </div>
 
           <div class="preset-row" aria-label="은퇴 시나리오" hidden>
@@ -1421,62 +1449,68 @@
             <button class="ghost-button" id="deleteScenarioBtn" type="button">삭제</button>
           </div>
 
+          <h3 class="retirement-section-heading">은퇴 가정</h3>
           <form id="retirementForm" class="retirement-grid">
-            <label>
-              현재 나이
-              <input id="currentAge" type="text" inputmode="numeric" value="35" aria-describedby="retirementValidation">
-            </label>
-            <label>
-              은퇴 나이
-              <input id="retireAge" type="text" inputmode="numeric" value="55" aria-describedby="retirementValidation">
-            </label>
-            <label>
-              예상 수명
-              <input id="lifeAge" type="text" inputmode="numeric" value="90" aria-describedby="retirementValidation">
-            </label>
-            <label>
-              현재 투자 가능 자산
-              <input id="currentInvestable" type="text" inputmode="numeric" value="0" aria-describedby="retirementValidation">
-            </label>
-            <label>
-              매월 추가 투자
-              <input id="monthlyInvest" type="text" inputmode="numeric" value="1,000,000" aria-describedby="retirementValidation">
-            </label>
-            <label>
-              은퇴 후 월 지출
-              <input id="monthlySpend" type="text" inputmode="numeric" value="3,500,000" aria-describedby="retirementValidation">
-            </label>
-            <label>
-              물가상승률
-              <input id="inflationRate" type="text" inputmode="decimal" value="2.0" aria-describedby="retirementValidation">
-            </label>
-            <label>
-              은퇴 후 연수익률
-              <input id="postReturnRate" type="text" inputmode="decimal" value="3.5" aria-describedby="retirementValidation">
-            </label>
+            <fieldset class="retirement-fieldset retirement-age-group">
+              <legend>나이 (세)</legend>
+              <div class="retirement-fields">
+                <label>
+                  현재 나이
+                  <input id="currentAge" type="text" inputmode="numeric" value="35" aria-describedby="retirementValidation">
+                </label>
+                <label>
+                  은퇴 나이
+                  <input id="retireAge" type="text" inputmode="numeric" value="55" aria-describedby="retirementValidation">
+                </label>
+                <label>
+                  예상 수명
+                  <input id="lifeAge" type="text" inputmode="numeric" value="90" aria-describedby="retirementValidation">
+                </label>
+              </div>
+            </fieldset>
+            <fieldset class="retirement-fieldset retirement-cash-group">
+              <legend>자산 및 현금흐름 (원)</legend>
+              <div class="retirement-fields">
+                <label>
+                  현재 투자 가능 자산
+                  <input id="currentInvestable" type="text" inputmode="numeric" value="0" aria-describedby="retirementValidation">
+                </label>
+                <label>
+                  매월 추가 투자
+                  <input id="monthlyInvest" type="text" inputmode="numeric" value="1,000,000" aria-describedby="retirementValidation">
+                </label>
+                <label>
+                  은퇴 후 월 지출
+                  <input id="monthlySpend" type="text" inputmode="numeric" value="3,500,000" aria-describedby="retirementValidation">
+                </label>
+              </div>
+            </fieldset>
+            <fieldset class="retirement-fieldset retirement-rate-group">
+              <legend>수익률 가정 (%)</legend>
+              <div class="retirement-fields">
+                <label>
+                  물가상승률
+                  <input id="inflationRate" type="text" inputmode="decimal" value="2.0" aria-describedby="retirementValidation">
+                </label>
+                <label>
+                  은퇴 후 연수익률
+                  <input id="postReturnRate" type="text" inputmode="decimal" value="3.5" aria-describedby="retirementValidation">
+                </label>
+              </div>
+            </fieldset>
           </form>
           <small class="field-help" id="retirementValidation" role="status" aria-live="polite">나이는 정수, 금액은 0원 이상, 물가상승률은 0~20%, 연수익률은 0~30%로 입력하세요.</small>
 
+          <h3 class="retirement-section-heading">필요한 연평균 수익률</h3>
+          <p class="retirement-assumption-note">입력한 가정에 따른 계산 결과이며, 예상 투자 수익률이 아닙니다.</p>
           <div class="result-grid">
-            <article class="result">
-              <span>은퇴 시점 필요 자산</span>
-              <strong id="requiredNestEgg">₩0</strong>
-              <small id="requiredSpendInfo">연 지출 ₩0 기준</small>
-            </article>
             <article class="result">
               <span>현재 자산만 운용 시</span>
               <strong id="returnNoContrib">계산 불가</strong>
-              <small>필요 연평균 수익률</small>
             </article>
             <article class="result">
               <span>매월 투자 병행 시</span>
               <strong id="returnWithContrib">계산 불가</strong>
-              <small>필요 연평균 수익률</small>
-            </article>
-            <article class="result">
-              <span>목표 달성 상태</span>
-              <strong id="targetStatus">대기</strong>
-              <small id="targetStatusDetail">입력값을 조정해보세요.</small>
             </article>
           </div>
           <div id="retirementSensitivity" class="sensitivity-grid" hidden></div>
@@ -1491,13 +1525,17 @@
           </div>
           <div class="settings-grid">
             <article class="settings-card">
-              <span>클라우드</span>
-              <strong id="settingsCloudStatus">이 기기에 저장됨</strong>
-              <p id="settingsCloudDescription">이 브라우저의 기기 저장소에 주 데이터를 보관하고 있습니다.</p>
-              <dl class="settings-status-list">
-                <div><dt>주 데이터 위치</dt><dd id="settingsPrimaryStorage">이 브라우저</dd></div>
-                <div><dt>최근 동기화</dt><dd id="settingsLastSync">로그인 전</dd></div>
-              </dl>
+              <div class="settings-card-heading">
+                <h3>클라우드</h3>
+                <strong id="settingsCloudStatus">이 기기에 저장됨</strong>
+              </div>
+              <div class="settings-card-body">
+                <p id="settingsCloudDescription">이 브라우저의 기기 저장소에 주 데이터를 보관하고 있습니다.</p>
+                <dl class="settings-status-list">
+                  <div><dt>주 데이터 위치</dt><dd id="settingsPrimaryStorage">이 브라우저</dd></div>
+                  <div><dt>최근 동기화</dt><dd id="settingsLastSync">로그인 전</dd></div>
+                </dl>
+              </div>
               <div class="settings-actions settings-cloud-actions">
                 <button class="primary-button" id="loginBtn" type="button">Google로 로그인</button>
                 <button class="ghost-button" id="logoutBtn" type="button" hidden>로그아웃</button>
@@ -1505,35 +1543,49 @@
               </div>
             </article>
             <article class="settings-card">
-              <span>가격표</span>
-              <strong id="settingsPriceStatus">가격 대기</strong>
-              <p>KRX/US 자산은 prices.json 기준으로 평가금액과 손익을 계산합니다.</p>
-              <details class="current-fx-details" id="currentFxDetails" hidden>
-                <summary>환율 상세</summary>
-                <dl class="settings-status-list" id="currentFxEvidence"></dl>
-              </details>
-              <button class="ghost-button compact-button" id="priceRefreshBtn" type="button" title="최신 확정 종가와 환율로 갱신">가격 최신화</button>
+              <div class="settings-card-heading">
+                <h3>가격표</h3>
+                <strong id="settingsPriceStatus">가격 대기</strong>
+              </div>
+              <div class="settings-card-body">
+                <p>국내·미국 자산은 가격표의 종가와 환율을 기준으로 평가금액과 손익을 계산합니다.</p>
+                <details class="current-fx-details" id="currentFxDetails" hidden>
+                  <summary>환율 상세</summary>
+                  <dl class="settings-status-list" id="currentFxEvidence"></dl>
+                </details>
+              </div>
+              <div class="settings-actions">
+                <button class="ghost-button compact-button" id="priceRefreshBtn" type="button" title="최신 확정 종가와 환율로 갱신">가격 최신화</button>
+              </div>
             </article>
             <article class="settings-card ai-check-package-card">
-              <span>AI 점검</span>
-              <strong>월간 점검 패키지</strong>
-              <p>가장 최근에 저장한 조회 기록 기준 계좌별 종목 수량·확정 종가·원화 평가액과 계좌명, 상대 지표와 고정 분석 프롬프트를 한 Markdown 파일로 만듭니다. 파일은 자동 전송되지 않습니다.</p>
-              <p class="field-help">계좌명에 계좌번호·이메일 등 민감정보를 적었다면 자산에서 계좌명을 수정하고 조회 기록을 다시 저장한 뒤 외부 AI에 첨부하세요.</p>
+              <div class="settings-card-heading">
+                <h3>AI 점검</h3>
+                <strong>월간 점검 패키지</strong>
+              </div>
+              <div class="settings-card-body">
+                <p>가장 최근에 저장한 조회 기록 기준 계좌별 종목 수량·확정 종가·원화 평가액과 계좌명, 상대 지표와 고정 분석 프롬프트를 한 Markdown 파일로 만듭니다. 파일은 자동 전송되지 않습니다.</p>
+                <p class="field-help">계좌명에 계좌번호·이메일 등 민감정보를 적었다면 자산에서 계좌명을 수정하고 조회 기록을 다시 저장한 뒤 외부 AI에 첨부하세요.</p>
+              </div>
               <div class="settings-actions">
                 <button class="primary-button" id="exportAiCheckPackageBtn" type="button">AI 점검 패키지 내보내기</button>
               </div>
               <p class="field-help" id="aiCheckPackageStatus" role="status" aria-live="polite">내보낸 파일을 원하는 AI 서비스에 직접 첨부해 점검할 수 있습니다.</p>
             </article>
             <article class="settings-card settings-backup-card">
-              <span>데이터</span>
-              <strong>백업과 복원</strong>
-              <p>내보내기마다 포함 범위가 다릅니다. 기기 교체 전에는 아래 범위를 모두 확인하세요.</p>
-              <ul class="backup-scope-list" aria-label="데이터 백업 포함 범위">
-                <li><span class="backup-scope-state included">포함</span><div><strong>주 데이터 JSON</strong><small>자산·거래 원장·평가점·목표·설정</small></div></li>
-                <li><span class="backup-scope-state separate">별도</span><div><strong>기존 Butler 검증 데이터</strong><small>이 기기에만 저장 · 아래 확장 데이터에서 별도 백업</small></div></li>
-                <li><span class="backup-scope-state separate">별도</span><div><strong>기존 ETF 구성 데이터</strong><small>이 기기에만 저장 · 아래 확장 데이터에서 별도 백업</small></div></li>
-                <li><span class="backup-scope-state excluded">미저장</span><div><strong>CSV·Butler 원문과 AI 입력</strong><small>미리보기 후 기기와 클라우드에 보관하지 않음</small></div></li>
-              </ul>
+              <div class="settings-card-heading">
+                <h3>데이터</h3>
+                <strong>백업과 복원</strong>
+              </div>
+              <div class="settings-card-body">
+                <p>내보내기마다 포함 범위가 다릅니다. 기기 교체 전에는 아래 범위를 모두 확인하세요.</p>
+                <ul class="backup-scope-list" aria-label="데이터 백업 포함 범위">
+                  <li><span class="backup-scope-state included">포함</span><div><strong>주 데이터 JSON</strong><small>자산·거래 원장·평가점·목표·설정</small></div></li>
+                  <li><span class="backup-scope-state separate">별도</span><div><strong>기존 Butler 검증 데이터</strong><small>이 기기에만 저장 · 아래 확장 데이터에서 별도 백업</small></div></li>
+                  <li><span class="backup-scope-state separate">별도</span><div><strong>기존 ETF 구성 데이터</strong><small>이 기기에만 저장 · 아래 확장 데이터에서 별도 백업</small></div></li>
+                  <li><span class="backup-scope-state excluded">미저장</span><div><strong>CSV·Butler 원문과 AI 입력</strong><small>미리보기 후 기기와 클라우드에 보관하지 않음</small></div></li>
+                </ul>
+              </div>
               <div class="settings-actions">
                 <button class="ghost-button" id="exportBtn" type="button" title="데이터 내보내기">데이터 내보내기</button>
                 <button class="ghost-button" id="jsonImportBtn" type="button" aria-controls="importInput">주 데이터 JSON 복원</button>
@@ -1557,10 +1609,16 @@
               </details>
             </article>
             <article class="settings-card">
-              <span>거래 가져오기</span>
-              <strong id="settingsCsvStatus">증권사 CSV</strong>
-              <p>원본 파일을 먼저 분석하고 중복·오류·예상 변경을 확인한 뒤 거래 원장에 반영합니다.</p>
-              <button class="ghost-button" id="settingsBrokerCsvImportBtn" type="button" aria-haspopup="dialog" aria-controls="brokerCsvImportDialog">CSV 미리보기</button>
+              <div class="settings-card-heading">
+                <h3>거래 가져오기</h3>
+                <strong id="settingsCsvStatus">증권사 CSV</strong>
+              </div>
+              <div class="settings-card-body">
+                <p>원본 파일을 먼저 분석하고 중복·오류·예상 변경을 확인한 뒤 거래 원장에 반영합니다.</p>
+              </div>
+              <div class="settings-actions">
+                <button class="ghost-button" id="settingsBrokerCsvImportBtn" type="button" aria-haspopup="dialog" aria-controls="brokerCsvImportDialog">CSV 미리보기</button>
+              </div>
             </article>
           </div>
         </section>
@@ -1741,6 +1799,6 @@
     <script src="ai-report-engine.js?v=20260807-stage5"></script>
     <script src="ai-review-export-engine.js?v=20261013-delayed-fx-save"></script>
     <script src="history-repository.js?v=20260819-history-v1"></script>
-    <script type="module" src="app.js?v=20261130-daily-close"></script>
+    <script type="module" src="app.js?v=20261207-unslop"></script>
   </body>
 </html>

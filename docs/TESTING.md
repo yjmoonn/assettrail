@@ -20,6 +20,7 @@
 | `npm run test:history` | 월별 chunk·digest·평면 배열 round-trip, nested snapshot valuation 보존, 변조·256KiB 초과 거부와 IndexedDB 어댑터 계약 검증 |
 | `npm run test:history-race` | 조회 기록 저장·되돌리기·계정 전환과 동기화 중 경합, 과거 종가 복원의 휴장일·원장 반영·누락 재시도·계정 전환 검증 |
 | `npm run test:product` | 홈/자산/기록/목표+설정 IA, 월간 점검 같은 달 갱신, Top 1·Top 5와 레거시 화면 비노출·데이터 보존 검증 |
+| `npm run test:design` | 격리된 Chromium에서 전체 화면의 1440/1280/390/430px 레이아웃, 내비게이션, 데이터 유무 및 접근성 검증 (`CHROMIUM_PATH` 지정 가능) |
 | `npm run test:stage5` | 일몰한 외부 데이터·ETF·기존 AI 엔진의 저장 호환, 로컬 격리 및 US 티커 운영 CLI 회귀 검증 |
 | `npm run test:investment` | 기존 의사결정·관심종목 데이터가 v9 마이그레이션과 백업에서 보존되고 레거시 편집 화면은 노출되지 않는지 검증 |
 | `npm run test:prices` | 포트폴리오 가격 계산, 가격 방법론과 KOSPI·S&P 500 metadata 처리 검증 |
@@ -51,6 +52,8 @@ npm run check:js
 npm run test:product
 npm run test:prices
 ```
+
+화면 배치·디자인 토큰·공통 UI를 변경했으면 Chromium이 설치된 환경에서 추가로 `npm run test:design`을 실행한다.
 
 가격, 포트폴리오 계산, 동기화, Firestore Rules, 배포에 민감한 변경을 한 경우:
 
