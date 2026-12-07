@@ -469,6 +469,15 @@ assert.equal(
 );
 
 window.document.querySelector('[data-nav-view="GOALS"]').click();
+const retirementTrack = window.document.querySelector('[role="progressbar"][aria-label="은퇴 목표 진행률"]');
+const retirementBar = window.document.querySelector("#retirementProgressBar");
+const retirementLabel = window.document.querySelector("#retirementProgressLabel");
+const retirementCurrent = window.document.querySelector("#retirementCurrentAssets");
+assert.equal(retirementLabel.textContent, "0%");
+assert.equal(retirementBar.style.width, "0%");
+assert.equal(retirementTrack.getAttribute("aria-valuenow"), "0");
+assert.equal(retirementCurrent.textContent, "₩0");
+assert.equal(window.document.querySelectorAll("#retirementForm fieldset").length, 3);
 const requiredNestEggBeforePreset = window.document.querySelector("#requiredNestEgg").textContent;
 window.document.querySelector('[data-retirement-preset="growth"]').click();
 assert.equal(window.document.querySelector("#monthlyInvest").value, "1,500,000");
@@ -482,6 +491,19 @@ assert.match(window.document.querySelector("#retirementProgressLabel").textConte
 setValue("#currentInvestable", "-1");
 assert.match(window.document.querySelector("#retirementValidation").textContent, /0원 이상/);
 assert.equal(JSON.parse(window.localStorage.getItem("finance-ledger-retirement-v1")).retirement.currentInvestable, 0);
+assert.equal(retirementLabel.textContent, "계산 대기");
+assert.equal(retirementBar.style.width, "0%");
+assert.equal(retirementTrack.hasAttribute("aria-valuenow"), false);
+assert.equal(retirementCurrent.textContent, "계산 대기");
+setValue("#currentInvestable", "1");
+assert.equal(retirementLabel.textContent, "<1%");
+assert.ok(Number.parseFloat(retirementBar.style.width) > 0);
+assert.ok(Number.parseFloat(retirementBar.style.width) < 1);
+assert.equal(retirementCurrent.textContent, "₩1");
+setValue("#currentInvestable", "9999999999");
+assert.equal(retirementBar.style.width, "100%");
+assert.equal(retirementTrack.getAttribute("aria-valuenow"), "100");
+assert.match(window.document.querySelector("#targetStatusDetail").textContent, /여유/);
 setValue("#currentInvestable", "0");
 setValue("#currentAge", "101");
 assert.match(window.document.querySelector("#retirementValidation").textContent, /0~100세/);

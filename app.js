@@ -171,11 +171,12 @@ const PERCENT_TARGET_TOLERANCE = 0.01;
 const PERCENT_CONSTRAINT_EPSILON = 1e-8;
 const RISK_TAGS_PER_DIMENSION_LIMIT = 30;
 const RISK_TAG_LENGTH_LIMIT = 80;
-const CHECK_ICON_GLYPHS = {
-  price: "₩",
-  review: "↻",
-  goal: "%",
-  snapshot: "✦"
+const CHECK_ICON_PATHS = {
+  price: '<circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/>',
+  review: '<path d="M20 4v5h-5M4.9 9a8 8 0 0 1 13.7-3L20 9M4 20v-5h5m10.1 0a8 8 0 0 1-13.7 3L4 15"/>',
+  goal: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+  snapshot: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4m8-4v4M4 10h16m-12 4h8"/>',
+  ok: '<path d="m5 12 4 4L19 6"/>'
 };
 const APP_VIEWS = new Set(["DASHBOARD", "ASSETS", "JOURNAL", "GOALS", "SETTINGS"]);
 const VIEW_LABELS = {
@@ -187,11 +188,11 @@ const VIEW_LABELS = {
 };
 // 상단바 제목/부제 — 뷰마다 갱신(고정 "대시보드" 표기 방지)
 const VIEW_HEADINGS = {
-  DASHBOARD: { title: "나의 자산", subtitle: "현재 상태, 지난 기록 이후 변화, 은퇴 목표까지의 거리를 확인해요." },
-  ASSETS: { title: "자산", subtitle: "여러 계좌의 보유 자산과 현재 평가를 정확하게 관리해요." },
-  JOURNAL: { title: "기록", subtitle: "자산 이력과 거래 원장을 보고 입출금과 투자 결과를 구분해요." },
-  GOALS: { title: "목표", subtitle: "하나의 은퇴 계획과 현재 진행률을 점검해요." },
-  SETTINGS: { title: "설정", subtitle: "동기화, 가격, 백업과 선택적 AI 점검 파일을 관리해요." },
+  DASHBOARD: { title: "나의 자산", subtitle: "현재 자산과 지난 기록 이후의 변화, 은퇴 목표까지의 거리" },
+  ASSETS: { title: "자산", subtitle: "계좌별 보유 자산과 평가금액" },
+  JOURNAL: { title: "기록", subtitle: "거래 원장, 현금흐름, 투자 성과와 조회 이력" },
+  GOALS: { title: "목표", subtitle: "은퇴에 필요한 자산과 현재 진행률" },
+  SETTINGS: { title: "설정", subtitle: "동기화, 가격표, 백업과 AI 점검 자료 관리" },
 };
 
 function viewHash(view) {
@@ -275,6 +276,7 @@ const els = {
   firstDeltaChip: document.querySelector("#firstDeltaChip"),
   heroSparkline: document.querySelector("#heroSparkline"),
   heroSparklineEmpty: document.querySelector("#heroSparklineEmpty"),
+  heroSparklineDescription: document.querySelector("#heroSparklineDescription"),
   retireGap: document.querySelector("#retireGap"),
   retireGapLabel: document.querySelector("#retireGapLabel"),
   appNavButtons: [...document.querySelectorAll("[data-nav-view]")],
@@ -284,6 +286,7 @@ const els = {
   dashboardAssetBtn: document.querySelector("#dashboardAssetBtn"),
   dashboardMonthlyReviewLabel: document.querySelector("#dashboardMonthlyReviewLabel"),
   dashboardMonthlyReviewProgress: document.querySelector("#dashboardMonthlyReviewProgress"),
+  dashboardMonthlyReviewSaveHint: document.querySelector("#dashboardMonthlyReviewSaveHint"),
   dashboardMonthlyConclusion: document.querySelector("#dashboardMonthlyConclusion"),
   dashboardNextReviewDate: document.querySelector("#dashboardNextReviewDate"),
   dashboardTop1Weight: document.querySelector("#dashboardTop1Weight"),
@@ -460,6 +463,7 @@ const els = {
   inflationRate: document.querySelector("#inflationRate"),
   postReturnRate: document.querySelector("#postReturnRate"),
   requiredNestEgg: document.querySelector("#requiredNestEgg"),
+  retirementCurrentAssets: document.querySelector("#retirementCurrentAssets"),
   requiredSpendInfo: document.querySelector("#requiredSpendInfo"),
   returnNoContrib: document.querySelector("#returnNoContrib"),
   returnWithContrib: document.querySelector("#returnWithContrib"),
@@ -4963,13 +4967,13 @@ function setRetirementValidation(message) {
 function renderRetirementInputError(message) {
   setRetirementValidation(message);
   els.requiredNestEgg.textContent = "계산 불가";
-  els.requiredSpendInfo.textContent = message;
+  els.requiredSpendInfo.textContent = "입력값 확인 필요";
   els.returnNoContrib.textContent = "계산 불가";
   els.returnWithContrib.textContent = "계산 불가";
   els.targetStatus.textContent = "입력 확인";
   els.targetStatus.className = "warning";
-  els.targetStatusDetail.textContent = message;
-  els.retireGap.textContent = "₩0";
+  els.targetStatusDetail.textContent = "계산 대기";
+  els.retireGap.textContent = "—";
   els.retireGapLabel.textContent = "계산 대기";
   renderRetirementProgress({ error: message });
   if (els.retirementSensitivity) els.retirementSensitivity.textContent = "";
@@ -6525,8 +6529,8 @@ const VIEW_RENDERERS = {
     renderJournal();
     renderRealized();
     renderLedger();
-    renderPerformance();
     renderInvestmentRecordTabs();
+    renderPerformance();
   },
   GOALS: () => {
     renderRetirement();
@@ -6571,22 +6575,37 @@ function renderSummary() {
   const currentTotal = totalAssets();
   const lastSnapshot = state.snapshots.at(-1);
   const firstSnapshot = state.snapshots[0];
-  const lastBase = lastSnapshot ? lastSnapshot.total : currentTotal;
-  const firstBase = firstSnapshot ? firstSnapshot.total : currentTotal;
-  const lastChange = currentTotal - lastBase;
-  const firstChange = currentTotal - firstBase;
 
   els.totalAsset.textContent = money(currentTotal);
   const cashIncomplete = state.assets.some((asset) => assetType(asset) === "CASH" && asset.cashBalanceKnown === false);
   if (els.totalAssetLabel) els.totalAssetLabel.textContent = cashIncomplete ? "자산 합계 · 예수금 일부 미확인" : "현재 총자산";
   els.assetCount.textContent = `${state.assets.length}개 자산`;
-  setSigned(els.lastDelta, lastChange);
-  setSigned(els.lastDeltaRate, deltaRate(currentTotal, lastBase), percent);
-  setSigned(els.firstDelta, firstChange);
-  setSigned(els.firstDeltaRate, deltaRate(currentTotal, firstBase), percent);
-  setChipTone(els.lastDeltaChip, lastChange);
-  setChipTone(els.firstDeltaChip, firstChange);
+  renderDashboardComparison(currentTotal, lastSnapshot, els.lastDeltaChip, els.lastDeltaRate, els.lastDelta, "직전 기록 대비");
+  renderDashboardComparison(currentTotal, firstSnapshot, els.firstDeltaChip, els.firstDeltaRate, els.firstDelta, "첫 기록 대비");
   drawHeroSparkline();
+}
+
+function renderDashboardComparison(current, snapshot, chip, rate, amount, label) {
+  const labelEl = chip?.querySelector(".hero-chip-label");
+  const base = snapshot?.total;
+  const available = snapshot && Number.isFinite(base);
+  if (labelEl) labelEl.textContent = available ? `${label} · ${shortDate(snapshot.createdAt)}` : label;
+  amount.hidden = !available;
+  if (!available) {
+    rate.textContent = "비교 기록 없음";
+    rate.classList.remove("positive", "negative");
+    setChipTone(chip, 0);
+    return;
+  }
+  const change = current - base;
+  setSigned(amount, change);
+  if (base > 0) {
+    setSigned(rate, deltaRate(current, base), percent);
+  } else {
+    rate.textContent = "비율 계산 불가";
+    rate.classList.remove("positive", "negative");
+  }
+  setChipTone(chip, change);
 }
 
 function setChipTone(chip, value) {
@@ -6598,9 +6617,20 @@ function setChipTone(chip, value) {
 function drawHeroSparkline() {
   const canvas = els.heroSparkline;
   if (!canvas) return;
-  const points = state.snapshots.slice(-12).map((snapshot) => Number(snapshot.total) || 0);
-  const hasTrend = points.length >= 2;
+  const snapshots = state.snapshots.slice(-12);
+  const points = snapshots.map((snapshot) => Number(snapshot.total) || 0);
+  const hasTrend = snapshots.length >= 2;
   if (els.heroSparklineEmpty) els.heroSparklineEmpty.hidden = hasTrend;
+  if (els.heroSparklineDescription) {
+    els.heroSparklineDescription.hidden = !hasTrend;
+    if (hasTrend) {
+      const first = snapshots[0];
+      const latest = snapshots.at(-1);
+      els.heroSparklineDescription.textContent = `${snapshots.length}회 기록 · ${formatDate(first.createdAt)} ${money(first.total)} → ${formatDate(latest.createdAt)} ${money(latest.total)}`;
+    } else {
+      els.heroSparklineDescription.textContent = "";
+    }
+  }
   canvas.hidden = !hasTrend;
   if (!hasTrend) return;
 
@@ -6608,7 +6638,7 @@ function drawHeroSparkline() {
   // Use the canvas's actual rendered width (CSS controls display size to avoid overflow).
   const measured = canvas.clientWidth || (wrap ? wrap.clientWidth : 0);
   const cssWidth = Math.max(160, measured || 320);
-  const cssHeight = canvas.clientHeight || 132;
+  const cssHeight = canvas.clientHeight || 188;
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(cssWidth * dpr);
   canvas.height = Math.round(cssHeight * dpr);
@@ -6619,19 +6649,67 @@ function drawHeroSparkline() {
   if (typeof ctx.setTransform === "function") ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssWidth, cssHeight);
 
-  const padX = 6;
-  const padTop = 12;
-  const padBottom = 10;
+  // Show the actual evaluation range and chronological record dates; do not
+  // color this line as a return because transfers are included in asset changes.
   const min = Math.min(...points);
   const max = Math.max(...points);
-  const span = max - min || Math.abs(max) || 1;
-  const plotW = cssWidth - padX * 2;
-  const plotH = cssHeight - padTop - padBottom;
-  const xFor = (i) => padX + (points.length === 1 ? plotW / 2 : (plotW * i) / (points.length - 1));
-  const yFor = (v) => padTop + plotH - ((v - min) / span) * plotH;
+  const buffer = max === min ? Math.max(1, Math.abs(max) * 0.05) : 0;
+  const low = Math.max(0, min - buffer);
+  const high = max + buffer;
+  const span = high - low || 1;
+  const ticks = [high, low + span / 2, low];
+  const compact = new Intl.NumberFormat("ko-KR", { notation: "compact", maximumFractionDigits: 2 });
+  let tickLabels = ticks.map((value) => compact.format(value));
+  if (new Set(tickLabels).size < ticks.length) tickLabels = ticks.map((value) => formatIntegerNumber(value));
+  ctx.font = `400 12px ${CHART_FONT}`;
+  const labelWidth = Math.max(...tickLabels.map((label) => ctx.measureText?.(label)?.width || label.length * 7));
+  const left = Math.min(cssWidth * 0.47, Math.ceil(labelWidth) + 12);
+  const right = cssWidth - 10;
+  const top = 12;
+  const bottom = cssHeight - 28;
+  const plotW = right - left;
+  const plotH = bottom - top;
+  const times = snapshots.map((snapshot) => Date.parse(snapshot.createdAt));
+  const duration = times.at(-1) - times[0];
+  const timeScale = Number.isFinite(duration) && duration > 0 && times.every(Number.isFinite);
+  const xFor = (i) => left + plotW * (timeScale ? (times[i] - times[0]) / duration : i / (points.length - 1));
+  const yFor = (v) => bottom - ((v - low) / span) * plotH;
+  const line = cssVar("--brand", cssVar("--blue", "#2563eb"));
 
-  const up = points[points.length - 1] >= points[0];
-  const line = up ? cssVar("--green", "#059669") : cssVar("--red", "#dc2626");
+  ctx.fillStyle = cssVar("--muted", "#64748b");
+  ctx.strokeStyle = cssVar("--line", "#e2e5e9");
+  ctx.font = `400 12px ${CHART_FONT}`;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  ctx.lineWidth = 1;
+  ticks.forEach((value, index) => {
+    const y = yFor(value);
+    ctx.beginPath();
+    ctx.moveTo(left, y);
+    ctx.lineTo(right, y);
+    ctx.stroke();
+    ctx.fillText?.(tickLabels[index], left - 8, y, left - 8);
+  });
+
+  const firstDate = new Date(times[0]);
+  const lastDate = new Date(times.at(-1));
+  const sameDay = firstDate.toDateString() === lastDate.toDateString();
+  const differentYear = firstDate.getFullYear() !== lastDate.getFullYear();
+  const axisDate = (index) => {
+    const date = new Date(times[index]);
+    if (sameDay) return date.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+    if (differentYear) return `${date.getFullYear()}.${shortDay(date)}`;
+    return shortDay(date);
+  };
+  ctx.textBaseline = "top";
+  ctx.textAlign = "left";
+  if (timeScale) {
+    ctx.fillText?.(axisDate(0), left, bottom + 9);
+    ctx.textAlign = "right";
+    ctx.fillText?.(axisDate(points.length - 1), right, bottom + 9);
+  } else {
+    ctx.fillText?.("동일 시각 · 조회 순서", left, bottom + 9, plotW);
+  }
 
   ctx.beginPath();
   points.forEach((value, index) => {
@@ -6641,26 +6719,8 @@ function drawHeroSparkline() {
     else ctx.lineTo(x, y);
   });
 
-  const fill = ctx.createLinearGradient(0, padTop, 0, cssHeight - padBottom);
-  fill.addColorStop(0, hexToRgba(line, 0.18));
-  fill.addColorStop(1, hexToRgba(line, 0));
-  ctx.save();
-  ctx.lineTo(xFor(points.length - 1), cssHeight - padBottom);
-  ctx.lineTo(xFor(0), cssHeight - padBottom);
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-  ctx.restore();
-
-  ctx.beginPath();
-  points.forEach((value, index) => {
-    const x = xFor(index);
-    const y = yFor(value);
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
   ctx.strokeStyle = line;
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 2;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.stroke();
@@ -6671,15 +6731,23 @@ function drawHeroSparkline() {
   ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
   ctx.fillStyle = cssVar("--surface", "#ffffff");
   ctx.fill();
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 2;
   ctx.strokeStyle = line;
   ctx.stroke();
+}
+
+function dashboardCheckIcon(kind) {
+  const path = CHECK_ICON_PATHS[kind] || CHECK_ICON_PATHS.snapshot;
+  return `<span class="check-icon kind-${escapeHtml(kind || "snapshot")}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${path}</svg></span>`;
 }
 
 function renderDashboard() {
   if (!els.dashboardChecklist) return;
   const needsFirstAsset = state.assets.length === 0;
   if (els.dashboardSnapshotBtn) els.dashboardSnapshotBtn.hidden = needsFirstAsset;
+  if (els.dashboardMonthlyReviewSaveHint) els.dashboardMonthlyReviewSaveHint.textContent = needsFirstAsset
+    ? "자산을 등록한 뒤 이번 달 점검을 저장할 수 있습니다."
+    : "같은 달에 다시 저장하면 기존 월간 기록을 갱신합니다.";
   if (els.dashboardAssetBtn) {
     els.dashboardAssetBtn.textContent = needsFirstAsset ? "첫 자산 등록" : "새 자산 등록";
     els.dashboardAssetBtn.classList.toggle("primary-button", needsFirstAsset);
@@ -6691,27 +6759,41 @@ function renderDashboard() {
     ? tasks
         .map(
           (task) => {
-            const content = `<span class="check-icon kind-${escapeHtml(task.kind || "snapshot")}" aria-hidden="true">${CHECK_ICON_GLYPHS[task.kind] || "•"}</span><span class="check-text"><strong>${escapeHtml(task.title)}</strong><span>${escapeHtml(task.detail)}</span></span>`;
+            const content = `${dashboardCheckIcon(task.kind)}<span class="check-text"><strong>${escapeHtml(task.title)}</strong><span>${escapeHtml(task.detail)}</span></span>`;
             return task.action
               ? `<li class="check-card"><button class="check-action" type="button" data-dashboard-action="${escapeHtml(task.action)}"${task.assetId ? ` data-id="${escapeHtml(task.assetId)}"` : ""}>${content}</button></li>`
               : `<li class="check-card">${content}</li>`;
           }
         )
         .join("")
-    : `<li class="check-card check-card-ok"><span class="check-icon kind-ok" aria-hidden="true">✓</span><div class="check-text"><strong>모두 정상이에요</strong><span>가격, 이번 달 기록과 은퇴 목표가 확인된 상태예요.</span></div></li>`;
+    : `<li class="check-card check-card-ok">${dashboardCheckIcon("ok")}<div class="check-text"><strong>점검 항목 확인 완료</strong><span>가격, 이번 달 기록과 은퇴 목표가 확인됐습니다.</span></div></li>`;
 
   const configured = retirementConfigured();
   if (els.dashboardGoalCard) els.dashboardGoalCard.classList.toggle("goal-unset", !configured);
   if (els.dashboardGoalGuide) els.dashboardGoalGuide.hidden = configured;
 
   const retirement = calculateRetirement(state.retirement);
-  if (retirement?.nestEgg) {
+  if (configured && Number.isFinite(retirement?.nestEgg) && retirement.nestEgg > 0) {
     const progress = Math.max(0, Math.min(1, Number(state.retirement.currentInvestable || 0) / retirement.nestEgg));
-    els.dashboardGoalProgress.textContent = `${(progress * 100).toFixed(0)}%`;
-    if (els.dashboardGoalBar) els.dashboardGoalBar.style.width = `${Math.max(2, progress * 100)}%`;
+    const progressPercent = progress * 100;
+    const label = progress > 0 && progressPercent < 1 ? "<1%" : `${Math.round(progressPercent)}%`;
+    els.dashboardGoalProgress.textContent = label;
+    if (els.dashboardGoalBar) {
+      els.dashboardGoalBar.style.width = `${progressPercent}%`;
+      els.dashboardGoalBar.parentElement?.setAttribute("aria-valuenow", String(progressPercent));
+      els.dashboardGoalBar.parentElement?.setAttribute("aria-valuetext", label === "<1%" ? "1% 미만" : label);
+    }
+    els.retireGap.textContent = money(Math.max(0, retirement.gap));
+    els.retireGapLabel.textContent = `${retirement.yearsToRetire}년 남음`;
   } else {
     els.dashboardGoalProgress.textContent = "계산 대기";
-    if (els.dashboardGoalBar) els.dashboardGoalBar.style.width = "0%";
+    if (els.dashboardGoalBar) {
+      els.dashboardGoalBar.style.width = "0%";
+      els.dashboardGoalBar.parentElement?.removeAttribute("aria-valuenow");
+      els.dashboardGoalBar.parentElement?.setAttribute("aria-valuetext", "계산 대기");
+    }
+    els.retireGap.textContent = "—";
+    els.retireGapLabel.textContent = "계산 대기";
   }
 
   renderMonthlyReview();
@@ -6844,9 +6926,9 @@ function portfolioConcentration() {
 function renderDashboardConcentration() {
   if (!els.dashboardTop1Weight && !els.dashboardTop5Weight) return;
   const concentration = portfolioConcentration();
-  if (els.dashboardTop1Weight) els.dashboardTop1Weight.textContent = percent(concentration.top1Rate);
-  if (els.dashboardTop1Name) els.dashboardTop1Name.textContent = concentration.top1?.name || "자산을 등록하세요";
-  if (els.dashboardTop5Weight) els.dashboardTop5Weight.textContent = percent(concentration.top5Rate);
+  if (els.dashboardTop1Weight) els.dashboardTop1Weight.textContent = concentration.top1 ? percent(concentration.top1Rate) : "—";
+  if (els.dashboardTop1Name) els.dashboardTop1Name.textContent = concentration.top1?.name || "평가 가능한 자산 없음";
+  if (els.dashboardTop5Weight) els.dashboardTop5Weight.textContent = concentration.top1 ? percent(concentration.top5Rate) : "—";
 }
 
 function retirementConfigured() {
@@ -6881,20 +6963,19 @@ function renderDashboardComposition() {
   }
 
   const totals = bucketTotals();
+  const largest = PORTFOLIO_BUCKETS.reduce((best, bucket) => totals[bucket.key] > totals[best.key] ? bucket : best);
   els.dashboardComposition.innerHTML = PORTFOLIO_BUCKETS
     .map((bucket) => {
       const value = totals[bucket.key];
       const currentRate = total ? value / total : 0;
       const width = Math.max(0, Math.min(100, currentRate * 100));
       return `
-        <div class="composition-row">
-          <div class="composition-row-head">
-            <span class="composition-label">${escapeHtml(bucket.label)}</span>
-            <span class="composition-value">${(currentRate * 100).toFixed(1)}%</span>
-          </div>
+        <div class="composition-row${bucket === largest ? " is-largest" : ""}">
+          <span class="composition-label">${escapeHtml(bucket.label)}</span>
           <div class="composition-track" role="img" aria-label="${escapeHtml(bucket.label)} 현재 ${(currentRate * 100).toFixed(1)}%">
             <span class="composition-fill" style="width:${width}%"></span>
           </div>
+          <span class="composition-value">${(currentRate * 100).toFixed(1)}%</span>
           <div class="composition-meta">${escapeHtml(money(value))}</div>
         </div>
       `;
@@ -6930,8 +7011,8 @@ function renderDashboardRecentList() {
     ? top
         .map((record) => {
           const label = JOURNAL_ACTION_LABELS[record.action] || "기록";
-          const sub = record.sub ? ` · ${record.sub}` : "";
-          return `<li class="recent-item"><span class="recent-badge badge-${escapeHtml(record.action.toLowerCase())}">${escapeHtml(label)}</span><div class="recent-text"><strong>${escapeHtml(record.title)}${escapeHtml(sub)}</strong></div><span class="recent-day">${escapeHtml(record.day)}</span></li>`;
+          const sub = record.sub ? `<small>${escapeHtml(record.sub)}</small>` : "";
+          return `<li class="recent-item"><span class="recent-badge badge-${escapeHtml(record.action.toLowerCase())}">${escapeHtml(label)}</span><div class="recent-text"><strong>${escapeHtml(record.title)}</strong>${sub}</div><span class="recent-day">${escapeHtml(record.day)}</span></li>`;
         })
         .join("")
     : `<li class="recent-record-empty"><strong>기록 없음</strong><span>거래 이유나 복기를 남기면 최근 기록이 쌓입니다.</span></li>`;
@@ -7039,11 +7120,9 @@ function setActiveView(view, options = {}) {
   const heading = VIEW_HEADINGS[nextView] || VIEW_HEADINGS.DASHBOARD;
   if (els.pageTitle) els.pageTitle.textContent = heading.title;
   if (els.pageSubtitle) els.pageSubtitle.textContent = heading.subtitle;
-  let activeSection = null;
   els.appSections.forEach((section) => {
     const selected = section.dataset.appSection === nextView;
     section.hidden = !selected;
-    if (selected && !activeSection && section.querySelector("h1, h2, h3")) activeSection = section;
   });
   els.appNavButtons.forEach((button) => {
     const selected = button.dataset.navView === nextView;
@@ -7062,19 +7141,26 @@ function setActiveView(view, options = {}) {
     }
   }
   if (options.scroll) {
-    document.querySelector("main")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    // Start a new view with its heading visible; scrolling to main placed the
+    // sticky navigation over the first section on short viewports.
+    document.querySelector(".app")?.scrollIntoView({ block: "start", behavior: "auto" });
   }
-  if (options.focus && activeSection) {
-    const focusTarget = activeSection.querySelector("h1, h2, h3") || activeSection;
-    focusTarget.setAttribute("tabindex", "-1");
-    focusTarget.focus({ preventScroll: true });
+  if (options.focus && els.pageTitle) {
+    // The page title is always visible, unlike headings inside a collapsed
+    // usage guide or an inactive record tab.
+    els.pageTitle.setAttribute("tabindex", "-1");
+    els.pageTitle.focus({ preventScroll: true });
     if (els.viewAnnounce) els.viewAnnounce.textContent = `${VIEW_LABELS[nextView] || nextView} 화면`;
   }
   if (nextView === "DASHBOARD") {
     requestAnimationFrame(() => drawHeroSparkline());
   }
   if (nextView === "JOURNAL") {
-    requestAnimationFrame(() => drawChart(filteredHistorySnapshots()));
+    requestAnimationFrame(() => {
+      if (uiState.activeView !== "JOURNAL") return;
+      drawChart(filteredHistorySnapshots());
+      redrawVisiblePerformanceChart();
+    });
   }
 }
 
@@ -9087,25 +9173,33 @@ function renderPerformanceAttribution(attribution) {
     ["수수료·세금", components.costEffectKRW]
   ];
   els.performanceAttribution.innerHTML = items.map(([label, value]) => `
-    <article><span>${label}</span><strong class="${value > 0 ? "positive" : value < 0 ? "negative" : ""}">${money(value)}</strong></article>
+    <article class="performance-attribution-row"><span>${label}</span><strong class="${value > 0 ? "positive" : value < 0 ? "negative" : ""}">${money(value)}</strong></article>
   `).join("") + `<p class="field-help">원화 가치변화 브리지입니다. 잔여 투자효과는 독립 가격 기여도가 아니라 전체 변화에서 다른 항목을 뺀 추정값입니다. 계산 잔여오차 ${money(attribution.residualKRW || 0)}</p>`;
+}
+
+// Last validated chart result is presentation-only and is never persisted. A
+// resize or navigation redraw must not recompute the performance analysis.
+let lastPerformanceChartAnalysis = null;
+
+function redrawVisiblePerformanceChart() {
+  if (uiState.activeView === "JOURNAL" && uiState.investmentRecordTab === "PERFORMANCE") {
+    drawPerformanceChart(lastPerformanceChartAnalysis);
+  }
 }
 
 function drawPerformanceChart(analysis) {
   const canvas = els.performanceChart;
   if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  const legend = document.querySelector("#performanceChartLegend");
+  const benchmarkLegend = document.querySelector("#performanceChartBenchmarkLegend");
+  const empty = document.querySelector("#performanceChartEmpty");
   const returns = analysis?.series?.returns || [];
   const observations = analysis?.series?.observations || [];
-  const width = Math.max(320, canvas.clientWidth || Number(canvas.getAttribute("width")) || 1100);
-  const height = Math.max(220, canvas.clientHeight || Number(canvas.getAttribute("height")) || 300);
-  const ratio = Math.max(1, window.devicePixelRatio || 1);
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
-  if (typeof ctx.setTransform === "function") ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-  if (!observations.length) {
+  const hasData = observations.length >= 2 && returns.length > 0;
+  canvas.hidden = !hasData;
+  if (legend) legend.hidden = !hasData;
+  if (empty) empty.hidden = hasData;
+  if (!hasData) {
     if (els.performanceChartDescription) els.performanceChartDescription.textContent = "표시할 검증된 기간 성과가 없습니다.";
     return;
   }
@@ -9116,17 +9210,42 @@ function drawPerformanceChart(analysis) {
     portfolio.push({ date: row.endDate, value: wealth - 1 });
   });
   const benchmarkPoints = observations.filter((row) => row.benchmark?.level > 0);
-  const benchmark = benchmarkPoints.length === observations.length
+  const benchmark = analysis?.benchmark?.ok && benchmarkPoints.length === observations.length
     ? benchmarkPoints.map((row) => ({ date: row.date, value: row.benchmark.level / benchmarkPoints[0].benchmark.level - 1 }))
     : [];
+  if (benchmarkLegend) {
+    benchmarkLegend.hidden = !benchmark.length;
+    benchmarkLegend.textContent = uiState.performanceBenchmark === "SP500" ? "S&P 500" : "KOSPI";
+  }
+  if (els.performanceChartDescription) {
+    els.performanceChartDescription.textContent = `${portfolio[0].date}부터 ${portfolio.at(-1).date}까지 포트폴리오 누적 성과 ${metricPercent(portfolio.at(-1).value)}${benchmark.length ? `, 비교 기준 ${metricPercent(benchmark.at(-1).value)}` : ""}.`;
+  }
+  // Drawing while an ancestor panel is hidden uses a zero layout size. Defer
+  // the bitmap until it is visible instead of magnifying a default 1100px chart.
+  const width = Math.round(canvas.clientWidth || canvas.getBoundingClientRect().width);
+  const height = Math.round(canvas.clientHeight || canvas.getBoundingClientRect().height);
+  if (!(width > 0) || !(height > 0)) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const ratio = Math.max(1, Math.min(2, Number(window.devicePixelRatio) || 1));
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  if (typeof ctx.setTransform === "function") ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const palette = chartPalette();
   const allValues = [...portfolio, ...benchmark].map((point) => point.value);
-  const min = Math.min(0, ...allValues);
-  const max = Math.max(0, ...allValues);
-  const span = Math.max(0.01, max - min);
-  const left = 44;
-  const right = width - 18;
-  const top = 20;
-  const bottom = height - 34;
+  const rawMin = Math.min(0, ...allValues);
+  const rawMax = Math.max(0, ...allValues);
+  const padding = Math.max((rawMax - rawMin) * 0.08, 0.005);
+  const min = rawMin - padding;
+  const max = rawMax + padding;
+  const span = max - min;
+  const left = 56;
+  const right = width - 24;
+  const top = 16;
+  const bottom = height - 32;
   const allDates = [...portfolio, ...benchmark].map((point) => Date.parse(`${point.date}T00:00:00.000Z`));
   const minDate = Math.min(...allDates);
   const maxDate = Math.max(...allDates);
@@ -9135,28 +9254,49 @@ function drawPerformanceChart(analysis) {
     return left + (right - left) * (maxDate === minDate ? 0 : (timestamp - minDate) / (maxDate - minDate));
   };
   const y = (value) => bottom - (bottom - top) * ((value - min) / span);
-  ctx.strokeStyle = "rgba(100, 116, 139, 0.35)";
   ctx.lineWidth = 1;
+  ctx.font = `12px ${CHART_FONT}`;
+  ctx.fillStyle = palette.muted;
+  ctx.textAlign = "right";
+  for (let i = 0; i <= 4; i += 1) {
+    const value = max - span * i / 4;
+    const gridY = y(value);
+    ctx.strokeStyle = palette.grid;
+    ctx.beginPath();
+    ctx.moveTo(left, gridY);
+    ctx.lineTo(right, gridY);
+    ctx.stroke();
+    ctx.fillText(`${(value * 100).toFixed(1)}%`, left - 8, gridY + 4);
+  }
+  ctx.strokeStyle = palette.muted;
   ctx.beginPath();
   ctx.moveTo(left, y(0));
   ctx.lineTo(right, y(0));
   ctx.stroke();
-  const draw = (points, color) => {
+  const firstDate = portfolio[0].date;
+  const finalDate = portfolio.at(-1).date;
+  ctx.textAlign = "left";
+  ctx.fillText(chartDateLabel(firstDate), left, height - 12);
+  if (finalDate !== firstDate) {
+    ctx.textAlign = "right";
+    ctx.fillText(chartDateLabel(finalDate), right, height - 12);
+  }
+  ctx.textAlign = "left";
+  const draw = (points, color, dashed = false) => {
     if (points.length < 2) return;
     ctx.strokeStyle = color;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = dashed ? 1.5 : 2;
+    ctx.setLineDash?.(dashed ? [4, 4] : []);
     ctx.beginPath();
     points.forEach((point, index) => {
       if (index === 0) ctx.moveTo(x(point.date), y(point.value));
       else ctx.lineTo(x(point.date), y(point.value));
     });
     ctx.stroke();
+    ctx.setLineDash?.([]);
   };
-  draw(portfolio, "#3157d5");
-  draw(benchmark, "#d97706");
-  if (els.performanceChartDescription) {
-    els.performanceChartDescription.textContent = `${portfolio[0].date}부터 ${portfolio.at(-1).date}까지 포트폴리오 누적 성과 ${metricPercent(portfolio.at(-1).value)}${benchmark.length ? `, 비교 기준 ${metricPercent(benchmark.at(-1).value)}` : ""}.`;
-  }
+  draw(benchmark, palette.muted, true);
+  draw(portfolio, palette.brand);
 }
 
 function renderPerformance() {
@@ -9234,7 +9374,8 @@ function renderPerformance() {
       ? metricPercent(volatility.annualizedVolatility)
       : "관측 부족";
   }
-  drawPerformanceChart(returnAnalysis);
+  lastPerformanceChartAnalysis = returnAnalysis;
+  drawPerformanceChart(lastPerformanceChartAnalysis);
 }
 
 function renderInvestmentRecordTabs() {
@@ -9269,8 +9410,8 @@ function activeRealizedTrades() {
 function setInvestmentRecordTab(tab, { scroll = false } = {}) {
   if (!["JOURNAL", "REALIZED", "LEDGER", "PERFORMANCE"].includes(tab)) return;
   uiState.investmentRecordTab = tab;
-  if (tab === "PERFORMANCE") renderPerformance();
   renderInvestmentRecordTabs();
+  if (tab === "PERFORMANCE") renderPerformance();
   if (scroll) {
     const panel = tab === "REALIZED"
       ? els.realizedTabPanel
@@ -10178,17 +10319,21 @@ function renderRealizedYearOptions() {
 
 function renderRealizedChart(year) {
   const monthly = Array.from({ length: 12 }, () => 0);
+  const monthlyCounts = Array.from({ length: 12 }, () => 0);
   activeRealizedTrades()
     .filter((trade) => tradeYear(trade) === year)
     .forEach((trade) => {
       const month = Number(String(trade.soldAt || "").slice(5, 7));
-      if (month >= 1 && month <= 12) monthly[month - 1] += Number(trade.realizedGain || 0);
+      if (month >= 1 && month <= 12) {
+        monthly[month - 1] += Number(trade.realizedGain || 0);
+        monthlyCounts[month - 1] += 1;
+      }
     });
 
   const max = Math.max(1, ...monthly.map((value) => Math.abs(value)));
-  const hasData = monthly.some((value) => value !== 0);
+  const hasData = monthlyCounts.some((count) => count > 0);
   const accessibleSummary = monthly
-    .map((value, index) => value === 0 ? "" : `${index + 1}월 ${money(value)}`)
+    .map((value, index) => monthlyCounts[index] ? `${index + 1}월 ${money(value)}` : "")
     .filter(Boolean)
     .join(", ");
   els.realizedChart.setAttribute(
@@ -10200,20 +10345,20 @@ function renderRealizedChart(year) {
   els.realizedChart.innerHTML = `
     <div class="realized-chart-title">
       <strong>${escapeHtml(year)}년 월별 실현손익</strong>
-      <span>${hasData ? "매도일 기준" : "기록 없음"}</span>
+      <span>${hasData ? "매도일 기준 · 원" : "기록 없음"}</span>
     </div>
-    <div class="realized-bars">
+    ${hasData ? `<div class="realized-bars" aria-hidden="true">
       ${monthly.map((value, index) => {
-        const height = hasData ? Math.max(6, Math.abs(value) / max * 100) : 0;
+        const height = Math.abs(value) / max * 50;
         const tone = value > 0 ? "positive" : value < 0 ? "negative" : "neutral";
-        return `<div class="realized-bar-wrap" title="${index + 1}월 ${money(value)}">
+        return `<div class="realized-bar-wrap" title="${index + 1}월 ${monthlyCounts[index] ? money(value) : "매도 기록 없음"}">
           <div class="realized-bar-space">
             <span class="realized-bar ${tone}" style="height: ${height}%"></span>
           </div>
           <small>${index + 1}월</small>
         </div>`;
       }).join("")}
-    </div>
+    </div><p class="realized-chart-scale" aria-hidden="true">+${compactMoney(max)}원 / 0 / −${compactMoney(max)}원</p>` : `<p class="performance-chart-empty">매도 기록이 쌓이면 월별 실현손익을 표시합니다</p>`}
   `;
 }
 
@@ -10272,6 +10417,8 @@ function renderHistory() {
   const hasSnapshots = snapshots.length > 0;
   if (els.historyChart) els.historyChart.hidden = !hasSnapshots;
   if (els.historyChartEmpty) els.historyChartEmpty.hidden = hasSnapshots;
+  const table = els.historyRows.closest(".history-table");
+  if (table) table.hidden = !hasSnapshots;
   renderHistorySummary(snapshots);
   if (!snapshots.length) {
     els.historyRows.append(els.emptyHistoryTemplate.content.cloneNode(true));
@@ -10289,8 +10436,8 @@ function renderHistory() {
         <td class="history-when">${escapeHtml(when.day)}${when.time ? `<small>${escapeHtml(when.time)}</small>` : ""}</td>
         <td class="number">${money(snapshot.total)}${snapshot.valuation?.fx?.USDKRW?.provisional
           ? `<div class="snapshot-fx-evidence">환율 지연 · 잠정 평가<br>환율 기준 <span class="snapshot-fx-date">${escapeHtml(snapshot.valuation.fx.USDKRW.date)}</span><details><summary>근거 보기</summary>${escapeHtml(snapshot.valuation.fx.USDKRW.source)}<br>조회 ${escapeHtml(formatDate(snapshot.valuation.fx.USDKRW.retrievedAt))}</details></div>` : ""}</td>
-        <td class="number ${change > 0 ? "positive" : change < 0 ? "negative" : ""}">${change > 0 ? "+" : ""}${money(change)}</td>
-        <td class="number ${rate > 0 ? "positive" : rate < 0 ? "negative" : ""}">${rate > 0 ? "+" : ""}${percent(rate)}</td>
+        <td class="number ${change > 0 ? "positive" : change < 0 ? "negative" : ""}">${previous ? `${change > 0 ? "+" : ""}${money(change)}` : `<span class="muted-value" aria-label="비교 기록 없음">—</span>`}</td>
+        <td class="number ${previous?.total ? (rate > 0 ? "positive" : rate < 0 ? "negative" : "") : ""}">${previous?.total ? `${rate > 0 ? "+" : ""}${percent(rate)}` : `<span class="muted-value" aria-label="${previous ? "기준 총자산 0원으로 계산 불가" : "비교 기록 없음"}">—</span>`}</td>
         <td>${escapeHtml(restoredDate ? snapshot.qualityIssues.join(" · ") : snapshot.note || "")}</td>
         <td><button class="icon-button" type="button" title="기록 삭제" aria-label="${restoredDate || formatDate(snapshot.createdAt)} 기록 삭제" data-history-delete="${escapeHtml(snapshot.id)}">×</button></td>
       `;
@@ -10349,7 +10496,7 @@ function renderHistorySummary(snapshots = state.snapshots) {
     ["기록 수", `${snapshots.length}회`, uiState.historyRange === "ALL" ? "저장된 조회 시점" : "선택 기간 기준", ""],
     ["최고 총자산", money(high), "조회 기록 기준", ""],
     ["최저 총자산", money(low), "조회 기록 기준", ""],
-    ["누적 변화", `${change > 0 ? "+" : ""}${money(change)}`, percent(deltaRate(latest, first)), change > 0 ? "positive" : change < 0 ? "negative" : ""]
+    ["누적 변화", snapshots.length > 1 ? `${change > 0 ? "+" : ""}${money(change)}` : "—", snapshots.length > 1 ? (first ? percent(deltaRate(latest, first)) : "기준 총자산 0원 · 변동률 계산 불가") : "비교 기록 없음", change > 0 ? "positive" : change < 0 ? "negative" : ""]
   ];
 
   items.forEach(([label, value, detail, tone]) => {
@@ -10383,6 +10530,7 @@ function chartPalette() {
     grid: read("--line", "#e2e8f0"),
     muted: read("--muted", "#64748b"),
     slate: read("--slate", "#334155"),
+    brand: read("--brand", "#2563eb"),
     green: read("--green", "#059669"),
     red: read("--red", "#dc2626"),
     surface: read("--surface", "#ffffff"),
@@ -10409,13 +10557,10 @@ function drawChart(snapshots = state.snapshots) {
   ctx.clearRect(0, 0, width, height);
 
   const palette = chartPalette();
-  const compact = width < 520;
-  const topPad = compact ? 38 : 50;
-  const leftPad = compact ? 46 : 58;
-  const rightPad = compact ? 18 : 44;
-  const bottomPad = compact ? 50 : 66;
+  const topPad = 48;
+  const rightPad = 24;
+  const bottomPad = 36;
   const plotBottom = height - bottomPad;
-  const plotWidth = width - leftPad - rightPad;
   const plotHeight = height - topPad - bottomPad;
   const points = snapshots.map((snapshot) => snapshot.total);
   const values = points.length ? points : [totalAssets()];
@@ -10426,11 +10571,29 @@ function drawChart(snapshots = state.snapshots) {
   const min = Math.max(0, rawMin - padding);
   const max = rawMax + padding;
   const range = max - min || 1;
+  const tickValues = Array.from({ length: 5 }, (_, i) => max - (range / 4) * i);
+  // Choose enough precision to distinguish adjacent ticks even in a narrow
+  // asset-value range; compactMoney's one-decimal 억 labels could repeat.
+  let tickLabels;
+  for (const precision of [2, 3, 4]) {
+    const formatter = new Intl.NumberFormat("ko-KR", { notation: "compact", maximumFractionDigits: precision });
+    tickLabels = tickValues.map((value) => formatter.format(value));
+    if (new Set(tickLabels).size === tickValues.length) break;
+  }
+  if (new Set(tickLabels).size !== tickValues.length) {
+    const formatter = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
+    tickLabels = tickValues.map((value) => formatter.format(value));
+  }
+  ctx.font = `12px ${CHART_FONT}`;
+  const maxLabelWidth = Math.max(...tickLabels.map((label) => ctx.measureText(label).width));
+  const leftPad = Math.min(width * 0.42, Math.max(width < 520 ? 56 : 64, Math.ceil(maxLabelWidth) + 12));
+  const plotWidth = width - leftPad - rightPad;
 
   ctx.strokeStyle = palette.grid;
   ctx.lineWidth = 1;
   ctx.fillStyle = palette.muted;
-  ctx.font = `13px ${CHART_FONT}`;
+  ctx.font = `12px ${CHART_FONT}`;
+  ctx.textAlign = "right";
 
   for (let i = 0; i <= 4; i += 1) {
     const y = topPad + (plotHeight / 4) * i;
@@ -10438,9 +10601,10 @@ function drawChart(snapshots = state.snapshots) {
     ctx.moveTo(leftPad, y);
     ctx.lineTo(width - rightPad, y);
     ctx.stroke();
-    const value = max - (range / 4) * i;
-    ctx.fillText(compactMoney(value), 8, y + 4);
+    ctx.fillText(tickLabels[i], leftPad - 8, y + 4, leftPad - 8);
   }
+  ctx.fillText("원", leftPad - 8, topPad - 16);
+  ctx.textAlign = "left";
 
   if (!points.length) {
     ctx.fillStyle = palette.muted;
@@ -10453,35 +10617,22 @@ function drawChart(snapshots = state.snapshots) {
     return true;
   }
 
+  const dates = snapshots.map((snapshot) => new Date(snapshot.createdAt).getTime());
+  const validDates = dates.every(Number.isFinite);
+  const minDate = validDates ? Math.min(...dates) : 0;
+  const maxDate = validDates ? Math.max(...dates) : 0;
   const xFor = (index) => {
     if (points.length === 1) return width / 2;
-    return leftPad + (plotWidth / (points.length - 1)) * index;
+    const ratio = maxDate > minDate ? (dates[index] - minDate) / (maxDate - minDate) : index / (points.length - 1);
+    return leftPad + plotWidth * ratio;
   };
   const yFor = (value) => plotBottom - ((value - min) / range) * plotHeight;
   const first = points[0];
   const latest = points.at(-1);
   const change = latest - first;
-  const lineColor = change < 0 ? palette.red : palette.green;
-  const fillColor = hexToRgba(lineColor, 0.18);
-  const accentColor = lineColor;
-  const fill = ctx.createLinearGradient(0, topPad, 0, plotBottom);
-  fill.addColorStop(0, fillColor);
-  fill.addColorStop(1, "rgba(255, 255, 255, 0)");
+  const lineColor = palette.brand;
 
   drawXAxisLabels(ctx, snapshots, xFor, leftPad, width - rightPad, plotBottom, height, palette);
-
-  ctx.beginPath();
-  points.forEach((value, index) => {
-    const x = xFor(index);
-    const y = yFor(value);
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.lineTo(xFor(points.length - 1), plotBottom);
-  ctx.lineTo(xFor(0), plotBottom);
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
 
   ctx.beginPath();
   points.forEach((value, index) => {
@@ -10493,41 +10644,39 @@ function drawChart(snapshots = state.snapshots) {
   ctx.strokeStyle = lineColor;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 2;
   ctx.stroke();
 
-  [0, points.length - 1].forEach((index) => {
+  new Set([0, points.length - 1]).forEach((index) => {
     const x = xFor(index);
     const y = yFor(points[index]);
     ctx.beginPath();
-    ctx.arc(x, y, 5, 0, Math.PI * 2);
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
     ctx.fillStyle = palette.surface;
     ctx.fill();
-    ctx.strokeStyle = index === points.length - 1 ? accentColor : palette.slate;
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = index === points.length - 1 ? lineColor : palette.muted;
+    ctx.lineWidth = 2;
     ctx.stroke();
   });
 
-  drawChartBadge(ctx, xFor(0), yFor(first), "시작", money(first), palette.slate, width, height, palette);
-  drawChartBadge(ctx, xFor(points.length - 1), yFor(latest), "최근", money(latest), accentColor, width, height, palette);
+  drawChartBadge(ctx, xFor(points.length - 1), yFor(latest), "최근", money(latest), lineColor, width, height, palette);
   if (els.historyChartDescription) {
-    els.historyChartDescription.textContent = `선택 기간 첫 기록 ${money(first)}, 최근 기록 ${money(latest)}, 변화 ${change > 0 ? "+" : ""}${money(change)}입니다.`;
+    els.historyChartDescription.textContent = points.length === 1
+      ? `조회 기록 1회, 총자산 ${money(latest)}. 비교할 기록이 없습니다.`
+      : `선택 기간 첫 기록 ${money(first)}, 최근 기록 ${money(latest)}, 변화 ${change > 0 ? "+" : ""}${money(change)}입니다. 입출금을 포함한 총자산 변화입니다.`;
   }
   return true;
 }
 
 function drawXAxisLabels(ctx, snapshots, xFor, left, right, plotBottom, height, palette = chartPalette()) {
   const lastIndex = snapshots.length - 1;
-  const axisY = plotBottom + 8;
-  const labelY = Math.min(height - 18, plotBottom + 30);
-  const availableWidth = Math.max(1, right - left);
-  const maxLabels = Math.max(2, Math.floor(availableWidth / 110) + 1);
-  const step = lastIndex <= 0 ? 1 : Math.ceil(lastIndex / (maxLabels - 1));
-  const indexes = new Set([0, lastIndex]);
-
-  for (let index = 0; index <= lastIndex; index += step) {
-    indexes.add(index);
+  const axisY = plotBottom + 4;
+  const labelY = Math.min(height - 12, plotBottom + 20);
+  const indexes = [0];
+  for (let index = 1; index < lastIndex; index += 1) {
+    if (xFor(index) - xFor(indexes.at(-1)) >= 92 && xFor(lastIndex) - xFor(index) >= 92) indexes.push(index);
   }
+  if (lastIndex > 0 && xFor(lastIndex) - xFor(0) >= 88) indexes.push(lastIndex);
 
   ctx.strokeStyle = hexToRgba(palette.muted, 0.26);
   ctx.lineWidth = 1;
@@ -10537,10 +10686,10 @@ function drawXAxisLabels(ctx, snapshots, xFor, left, right, plotBottom, height, 
   ctx.stroke();
 
   ctx.fillStyle = palette.muted;
-  ctx.font = `600 11px ${CHART_FONT}`;
+  ctx.font = `12px ${CHART_FONT}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  [...indexes].sort((a, b) => a - b).forEach((index) => {
+  indexes.forEach((index) => {
     const x = xFor(index);
     ctx.beginPath();
     ctx.moveTo(x, plotBottom);
@@ -10554,15 +10703,15 @@ function drawXAxisLabels(ctx, snapshots, xFor, left, right, plotBottom, height, 
 
 function drawChartBadge(ctx, x, y, label, value, color, width, height, palette = chartPalette()) {
   const text = `${label} ${value}`;
-  ctx.font = `700 12px ${CHART_FONT}`;
+  ctx.font = `500 12px ${CHART_FONT}`;
   const textWidth = ctx.measureText(text).width;
   const boxWidth = Math.min(textWidth + 20, width - 20);
-  const boxHeight = 26;
+  const boxHeight = 24;
   const boxX = Math.min(Math.max(10, x - boxWidth / 2), width - boxWidth - 10);
   const boxY = Math.min(Math.max(8, y - 40), height - boxHeight - 8);
 
   ctx.beginPath();
-  if (ctx.roundRect) ctx.roundRect(boxX, boxY, boxWidth, boxHeight, 9);
+  if (ctx.roundRect) ctx.roundRect(boxX, boxY, boxWidth, boxHeight, 4);
   else ctx.rect(boxX, boxY, boxWidth, boxHeight);
   ctx.fillStyle = palette.surface;
   ctx.fill();
@@ -10584,7 +10733,7 @@ function renderRetirement() {
 
   els.requiredNestEgg.textContent = result.error ? "계산 불가" : money(result.nestEgg);
   els.requiredSpendInfo.textContent = result.error
-    ? result.error
+    ? "입력값 확인 필요"
     : `은퇴 첫해 연 지출 ${money(result.firstAnnualSpend)} 기준`;
   els.returnNoContrib.textContent = formatReturnResult(result.requiredNoContribution);
   els.returnWithContrib.textContent = formatReturnResult(result.requiredWithContribution);
@@ -10592,7 +10741,7 @@ function renderRetirement() {
   if (result.error) {
     els.targetStatus.textContent = "입력 확인";
     els.targetStatus.className = "warning";
-    els.targetStatusDetail.textContent = result.error;
+    els.targetStatusDetail.textContent = "계산 대기";
   } else if (result.gap <= 0) {
     els.targetStatus.textContent = "이미 충족";
     els.targetStatus.className = "positive";
@@ -10603,7 +10752,7 @@ function renderRetirement() {
     els.targetStatusDetail.textContent = `${money(result.gap)} 부족`;
   }
 
-  els.retireGap.textContent = result.error ? "₩0" : money(Math.max(0, result.gap));
+  els.retireGap.textContent = result.error ? "—" : money(Math.max(0, result.gap));
   els.retireGapLabel.textContent = result.error ? "계산 대기" : `${result.yearsToRetire}년 남음`;
   renderRetirementProgress(result);
   renderRetirementSensitivity();
@@ -10611,15 +10760,25 @@ function renderRetirement() {
 
 function renderRetirementProgress(result) {
   if (!els.retirementProgressBar || !els.retirementProgressLabel) return;
+  const track = els.retirementProgressBar.parentElement;
   if (result.error || !Number.isFinite(result.nestEgg) || result.nestEgg <= 0) {
     els.retirementProgressBar.style.width = "0%";
-    els.retirementProgressLabel.textContent = "0%";
+    els.retirementProgressLabel.textContent = "계산 대기";
+    if (els.retirementCurrentAssets) els.retirementCurrentAssets.textContent = "계산 대기";
+    track?.removeAttribute("aria-valuenow");
+    track?.setAttribute("aria-valuetext", "계산 대기");
     return;
   }
 
-  const progress = Math.max(0, Math.min(1, Number(state.retirement.currentInvestable || 0) / result.nestEgg));
-  els.retirementProgressBar.style.width = `${Math.max(2, progress * 100)}%`;
-  els.retirementProgressLabel.textContent = `${Math.round(progress * 100)}%`;
+  const currentAssets = Number(state.retirement.currentInvestable || 0);
+  const progress = Math.max(0, Math.min(1, currentAssets / result.nestEgg));
+  const progressPercent = progress * 100;
+  const label = progress > 0 && progressPercent < 1 ? "<1%" : `${Math.round(progressPercent)}%`;
+  if (els.retirementCurrentAssets) els.retirementCurrentAssets.textContent = money(currentAssets);
+  els.retirementProgressBar.style.width = `${progressPercent}%`;
+  els.retirementProgressLabel.textContent = label;
+  track?.setAttribute("aria-valuenow", String(progressPercent));
+  track?.setAttribute("aria-valuetext", label === "<1%" ? "1% 미만" : label);
 }
 
 function calculateRetirement(input) {
@@ -14901,7 +15060,10 @@ window.addEventListener("resize", () => {
   cancelAnimationFrame(responsiveChartResizeRaf);
   responsiveChartResizeRaf = requestAnimationFrame(() => {
     if (uiState.activeView === "DASHBOARD") drawHeroSparkline();
-    if (uiState.activeView === "JOURNAL") drawChart(filteredHistorySnapshots());
+    if (uiState.activeView === "JOURNAL") {
+      drawChart(filteredHistorySnapshots());
+      redrawVisiblePerformanceChart();
+    }
   });
 });
 

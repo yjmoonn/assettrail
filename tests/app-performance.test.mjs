@@ -127,6 +127,9 @@ window.eval(`${appCode}
       state.performanceObservations = [state.performanceObservations[0], state.performanceObservations[2]];
       renderPerformance();
     },
+    chartAnalysis() { return lastPerformanceChartAnalysis; },
+    navigate(view) { setActiveView(view, { updateHash: false }); },
+    switchRecordTab(tab) { setInvestmentRecordTab(tab); },
     useLegacySnapshotOnly() {
       state.snapshots = [normalizeSnapshot({
         id: "legacy-only",
@@ -284,6 +287,40 @@ assert.match(window.document.querySelector("#performanceXirr").textContent, /20[
 assert.equal(window.document.querySelector("#performanceNetFlow").textContent, "₩50");
 assert.equal(window.document.querySelector("#performanceGain").textContent, "₩26");
 assert.match(window.document.querySelector("#performanceBenchmarkStatus").textContent, /배당 미포함/);
+assert.equal(window.document.querySelector("#performanceChart").hidden, false);
+assert.equal(window.document.querySelector("#performanceChartLegend").hidden, false);
+assert.equal(window.document.querySelector("#performanceChartBenchmarkLegend").hidden, false);
+assert.equal(window.document.querySelector("#performanceChartBenchmarkLegend").textContent, "KOSPI");
+assert.equal(window.document.querySelector("#performanceChartEmpty").hidden, true);
+
+// A hidden panel has no usable layout size: draw only once it is revealed,
+// using its actual CSS pixels and without recomputing analysis on resize.
+const performanceCanvas = window.document.querySelector("#performanceChart");
+let performanceWidth = 320;
+let performanceHeight = 240;
+Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 });
+Object.defineProperty(performanceCanvas, "clientWidth", { configurable: true, get: () => performanceCanvas.closest("[hidden]") ? 0 : performanceWidth });
+Object.defineProperty(performanceCanvas, "clientHeight", { configurable: true, get: () => performanceCanvas.closest("[hidden]") ? 0 : performanceHeight });
+window.__performanceTestApi.switchRecordTab("JOURNAL");
+window.__performanceTestApi.switchRecordTab("PERFORMANCE");
+assert.equal(performanceCanvas.width, 640);
+assert.equal(performanceCanvas.height, 480);
+const chartAnalysisBeforeResize = window.__performanceTestApi.chartAnalysis();
+performanceWidth = 480;
+performanceHeight = 300;
+window.dispatchEvent(new window.Event("resize"));
+await new Promise((resolve) => window.setTimeout(resolve, 40));
+assert.equal(performanceCanvas.width, 960);
+assert.equal(performanceCanvas.height, 600);
+assert.equal(window.__performanceTestApi.chartAnalysis(), chartAnalysisBeforeResize);
+window.__performanceTestApi.navigate("DASHBOARD");
+performanceWidth = 360;
+performanceHeight = 240;
+window.__performanceTestApi.navigate("JOURNAL");
+await new Promise((resolve) => window.setTimeout(resolve, 40));
+assert.equal(performanceCanvas.width, 720);
+assert.equal(performanceCanvas.height, 480);
+assert.equal(window.__performanceTestApi.chartAnalysis(), chartAnalysisBeforeResize);
 assert.match(window.document.querySelector("#performanceCoverage").textContent, /평가점|검증/);
 assert.match(window.document.querySelector("#performanceAttribution").textContent, /잔여 투자효과\(추정\)/);
 
@@ -321,6 +358,7 @@ window.__performanceTestApi.setupSp500();
 assert.equal(window.document.querySelector("#performanceBenchmarkReturn").textContent, "32.00%");
 assert.equal(window.document.querySelector("#performanceExcessReturn").textContent, "-22.00%p");
 assert.match(window.document.querySelector("#performanceBenchmarkStatus").textContent, /원화 환산 · 환헤지 아님/);
+assert.equal(window.document.querySelector("#performanceChartBenchmarkLegend").textContent, "S&P 500");
 const spStored = JSON.parse(window.localStorage.getItem("finance-ledger-retirement-v1"));
 assert.doesNotThrow(() => window.__performanceTestApi.validateStoredPayload(spStored));
 assert.equal(spStored.performanceObservations[1].usdKrwDate, "2026-01-01");
@@ -335,6 +373,7 @@ for (const invalidField of ["fxDate", "currency", "returnType", "priceBasis", "d
     `${invalidField} mismatch must block benchmark calculation`
   );
   assert.match(window.document.querySelector("#performanceBenchmarkStatus").textContent, /날짜·통화·방법론·환율/);
+  assert.equal(window.document.querySelector("#performanceChartBenchmarkLegend").hidden, true);
 }
 
 window.__performanceTestApi.setup();
@@ -346,6 +385,9 @@ assert.match(window.document.querySelector("#performanceCoverage").textContent, 
 assert.equal(window.document.querySelector("#performanceBenchmarkReturn").textContent, "계산 불가");
 assert.equal(window.document.querySelector("#performanceMaxDrawdown").textContent, "계산 불가");
 assert.equal(window.document.querySelector("#performanceVolatility").textContent, "관측 부족");
+assert.equal(window.document.querySelector("#performanceChart").hidden, true);
+assert.equal(window.document.querySelector("#performanceChartLegend").hidden, true);
+assert.equal(window.document.querySelector("#performanceChartEmpty").hidden, false);
 
 window.__performanceTestApi.useLegacySnapshotOnly();
 assert.equal(window.document.querySelector("#performanceTwr").textContent, "계산 불가");
