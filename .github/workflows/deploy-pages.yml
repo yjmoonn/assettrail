@@ -326,8 +326,17 @@ jobs:
       - name: Upload static site
         uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: _site
+
+      # The Actions artifact listing can lag just after a successful upload.
+      # Attempt-specific names also prevent a failed-job rerun from selecting
+      # two identically named artifacts from the same workflow run.
+      - name: Allow Pages artifact registration
+        run: sleep 15
 
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
