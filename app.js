@@ -449,6 +449,7 @@ const els = {
   historyChart: document.querySelector("#historyChart"),
   historyChartEmpty: document.querySelector("#historyChartEmpty"),
   historyRows: document.querySelector("#historyRows"),
+  historyMonthsHeading: document.querySelector("#historyMonthsHeading"),
   historySummary: document.querySelector("#historySummary"),
   openPerformanceFromHistoryBtn: document.querySelector("#openPerformanceFromHistoryBtn"),
   clearHistoryBtn: document.querySelector("#clearHistoryBtn"),
@@ -612,7 +613,6 @@ const els = {
   assetDetailOverlay: document.querySelector("#assetDetailOverlay"),
   assetDetailDrawer: document.querySelector("#assetDetailDrawer"),
   emptyRealizedTemplate: document.querySelector("#emptyRealizedTemplate"),
-  emptyHistoryTemplate: document.querySelector("#emptyHistoryTemplate"),
   journalFormPanel: document.querySelector("#journalFormPanel"),
   journalForm: document.querySelector("#journalForm"),
   journalFormTitle: document.querySelector("#journalFormTitle"),
@@ -709,6 +709,9 @@ const uiState = {
   autofilledAssetName: ""
 };
 let monthlyReviewFormContextKey = null;
+const HISTORY_MONTH_PAGE_SIZE = 15;
+// View preferences only; they never enter the saved financial state.
+const historyMonthUI = { scope: null, newest: null, open: new Set(), limits: new Map() };
 let assetDetailOpener = null;
 let brokerCsvPreview = null;
 let brokerCsvDialogOpener = null;
@@ -10459,39 +10462,173 @@ function tradeMonth(trade) {
   return /^\d{4}-\d{2}$/.test(month) ? month : "";
 }
 
+function historyMonthGroups(snapshots) {
+  const groups = new Map();
+  snapshots.forEach((snapshot, index) => {
+    // Restored dates are Korea calendar days; direct records use the same
+    // calendar so late-night records never jump into the wrong month.
+    const date = seoulSnapshotDate(snapshot.createdAt);
+    const month = date.slice(0, 7);
+    if (!groups.has(month)) groups.set(month, { month, days: new Set(), entries: [] });
+    const group = groups.get(month);
+    group.days.add(date);
+    group.entries.push({ snapshot, previous: snapshots[index - 1] });
+  });
+  return [...groups.values()].reverse();
+}
+
+function historyMonthTitle(month) {
+  const [year, number] = month.split("-").map(Number);
+  return `${year}년 ${number}월`;
+}
+
+function resetHistoryMonthUI(groups) {
+  const scope = `${activeStorageKey}:${uiState.historyRange}`;
+  const newest = groups[0]?.month || null;
+  // A different period/account (or a newly newest month) starts at its most
+  // recent month. Ordinary data refreshes preserve disclosure/page choices.
+  if (historyMonthUI.scope !== scope || historyMonthUI.newest !== newest) {
+    historyMonthUI.scope = scope;
+    historyMonthUI.newest = newest;
+    historyMonthUI.open.clear();
+    historyMonthUI.limits.clear();
+    if (newest) historyMonthUI.open.add(newest);
+    return;
+  }
+  const visibleMonths = new Set(groups.map((group) => group.month));
+  // Read native disclosure state before rebuilding in case an asynchronous
+  // background refresh arrives before its queued toggle event.
+  for (const details of els.historyRows.querySelectorAll("details.history-month")) {
+    if (!visibleMonths.has(details.dataset.historyMonth)) continue;
+    if (details.open) historyMonthUI.open.add(details.dataset.historyMonth);
+    else historyMonthUI.open.delete(details.dataset.historyMonth);
+  }
+  for (const month of historyMonthUI.open) {
+    if (!visibleMonths.has(month)) historyMonthUI.open.delete(month);
+  }
+  for (const month of historyMonthUI.limits.keys()) {
+    if (!visibleMonths.has(month)) historyMonthUI.limits.delete(month);
+  }
+}
+
+function buildHistoryDetailRow({ snapshot, previous }) {
+  const change = previous ? snapshot.total - previous.total : 0;
+  const rate = previous ? deltaRate(snapshot.total, previous.total) : 0;
+  const restoredDate = restoredSnapshotDate(snapshot);
+  const when = restoredDate
+    ? { day: restoredDate.split("-").map(Number).join(". ") + ".", time: "과거 종가 복원" }
+    : historyDateParts(snapshot.createdAt);
+  const sourceLabel = restoredDate ? "과거 종가 복원"
+    : snapshot.source === "MONTHLY_REVIEW" ? "월간 점검"
+      : snapshot.source === "QUICK_SNAPSHOT" ? "직접 저장" : "기존 기록";
+  const row = document.createElement("tr");
+  row.innerHTML = `
+    <td class="history-when">${escapeHtml(when.day)}<small class="history-source-label">${escapeHtml(restoredDate ? sourceLabel : [when.time, sourceLabel].filter(Boolean).join(" · "))}</small></td>
+    <td class="number">${money(snapshot.total)}${snapshot.valuation?.fx?.USDKRW?.provisional
+      ? `<div class="snapshot-fx-evidence">환율 지연 · 잠정 평가<br>환율 기준 <span class="snapshot-fx-date">${escapeHtml(snapshot.valuation.fx.USDKRW.date)}</span><details><summary>근거 보기</summary>${escapeHtml(snapshot.valuation.fx.USDKRW.source)}<br>조회 ${escapeHtml(formatDate(snapshot.valuation.fx.USDKRW.retrievedAt))}</details></div>` : ""}</td>
+    <td class="number ${change > 0 ? "positive" : change < 0 ? "negative" : ""}">${previous ? `${change > 0 ? "+" : ""}${money(change)}` : `<span class="muted-value" aria-label="비교 기록 없음">—</span>`}</td>
+    <td class="number ${previous?.total ? (rate > 0 ? "positive" : rate < 0 ? "negative" : "") : ""}">${previous?.total ? `${rate > 0 ? "+" : ""}${percent(rate)}` : `<span class="muted-value" aria-label="${previous ? "기준 총자산 0원으로 계산 불가" : "비교 기록 없음"}">—</span>`}</td>
+    <td>${escapeHtml(restoredDate ? snapshot.qualityIssues.join(" · ") : snapshot.note || "")}</td>
+    <td><button class="icon-button" type="button" title="기록 삭제" aria-label="${escapeHtml(historySnapshotLabel(snapshot))} 기록 삭제" data-history-delete="${escapeHtml(snapshot.id)}">×</button></td>
+  `;
+  return row;
+}
+
+function renderHistoryMonthDetails(content, group) {
+  const { month, entries } = group;
+  let shown = Math.min(historyMonthUI.limits.get(month) || HISTORY_MONTH_PAGE_SIZE, entries.length);
+  const title = historyMonthTitle(month);
+  content.innerHTML = `<p class="history-table-scroll-hint">표를 좌우로 스크롤하면 전체 항목을 볼 수 있습니다</p><div class="table-wrap history-table" role="region" aria-label="${title} 조회 히스토리 표, 가로로 스크롤 가능" tabindex="0">
+    <table><caption class="sr-only">${title} 저장 시점별 총자산과 직전 기록 대비 변화 목록</caption>
+      <thead><tr><th scope="col">조회 시각</th><th class="number" scope="col">총자산</th>
+      <th class="number" scope="col">직전 대비</th><th class="number" scope="col">변동률</th>
+      <th scope="col">메모</th><th class="actions-col" scope="col">관리</th></tr></thead><tbody></tbody></table>
+    </div>`;
+  const tbody = content.querySelector("tbody");
+  // Only render the visible page of an opened month; closed months have no
+  // detail DOM. All stored observations still feed the chart and summaries.
+  entries.slice(-shown).reverse().forEach((entry) => tbody.append(buildHistoryDetailRow(entry)));
+  if (shown < entries.length) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "ghost-button history-month-more";
+    more.dataset.historyMore = month;
+    more.textContent = `이전 기록 더 보기 (${entries.length - shown}회 남음)`;
+    more.addEventListener("click", () => {
+      const previousLimit = shown;
+      shown = Math.min(shown + HISTORY_MONTH_PAGE_SIZE, entries.length);
+      historyMonthUI.limits.set(month, shown);
+      entries.slice(entries.length - shown, entries.length - previousLimit).reverse()
+        .forEach((entry) => tbody.append(buildHistoryDetailRow(entry)));
+      // Keep the table (and its horizontal scroll) in place, revealing the
+      // first newly loaded older row rather than jumping back to the top.
+      const nextRow = tbody.children[previousLimit];
+      const table = content.querySelector(".history-table");
+      if (nextRow && table) {
+        const headerHeight = table.querySelector("thead")?.getBoundingClientRect().height || 0;
+        table.scrollTop += nextRow.getBoundingClientRect().top - table.getBoundingClientRect().top - headerHeight;
+      }
+      if (shown < entries.length) {
+        more.textContent = `이전 기록 더 보기 (${entries.length - shown}회 남음)`;
+      } else {
+        more.remove();
+        if (nextRow) { nextRow.tabIndex = -1; nextRow.focus({ preventScroll: true }); }
+      }
+    });
+    content.append(more);
+  }
+}
+
+function buildHistoryMonth(group) {
+  const { month, days, entries } = group;
+  const first = entries[0].snapshot;
+  const latest = entries.at(-1).snapshot;
+  const hasComparison = entries.length > 1;
+  const change = latest.total - first.total;
+  const rate = deltaRate(latest.total, first.total);
+  const tone = hasComparison ? change > 0 ? "positive" : change < 0 ? "negative" : "" : "";
+  const changeValue = hasComparison ? `${change > 0 ? "+" : ""}${money(change)}` : "—";
+  const changeDetail = !hasComparison ? "비교 기록 없음"
+    : first.total > 0 ? `${rate > 0 ? "+" : ""}${percent(rate)}` : "변동률 계산 불가";
+  const count = days.size === entries.length ? `${days.size}일` : `${days.size}일 · ${entries.length}회`;
+  const details = document.createElement("details");
+  details.className = "history-month";
+  details.dataset.historyMonth = month;
+  details.innerHTML = `<summary class="history-month-summary">
+    <span class="history-month-title">${historyMonthTitle(month)}</span>
+    <span class="history-month-value"><span class="history-month-label">최근 총자산</span><strong>${money(latest.total)}</strong></span>
+    <span class="history-month-change"><span class="history-month-label">월 내 자산 증감</span><strong class="${tone}">${changeValue}</strong><small class="${hasComparison && first.total > 0 ? tone : ""}">${changeDetail}</small></span>
+    <span class="history-month-count"><span class="history-month-label">기록 수</span><strong>${count}</strong></span>
+    </summary><div class="history-month-content"></div>`;
+  const content = details.querySelector(".history-month-content");
+  details.open = historyMonthUI.open.has(month);
+  if (details.open) renderHistoryMonthDetails(content, group);
+  details.addEventListener("toggle", () => {
+    if (!details.isConnected) return; // Discard delayed events from a prior render.
+    if (details.open) {
+      historyMonthUI.open.add(month);
+      if (!content.firstChild) renderHistoryMonthDetails(content, group);
+    } else {
+      historyMonthUI.open.delete(month);
+      content.replaceChildren();
+    }
+  });
+  return details;
+}
+
 function renderHistory() {
-  els.historyRows.textContent = "";
   const snapshots = filteredHistorySnapshots();
   const hasSnapshots = snapshots.length > 0;
   if (els.historyChart) els.historyChart.hidden = !hasSnapshots;
   if (els.historyChartEmpty) els.historyChartEmpty.hidden = hasSnapshots;
-  const table = els.historyRows.closest(".history-table");
-  if (table) table.hidden = !hasSnapshots;
+  els.historyRows.hidden = !hasSnapshots;
+  if (els.historyMonthsHeading) els.historyMonthsHeading.hidden = !hasSnapshots;
   renderHistorySummary(snapshots);
-  if (!snapshots.length) {
-    els.historyRows.append(els.emptyHistoryTemplate.content.cloneNode(true));
-  } else {
-    [...snapshots].reverse().forEach((snapshot, index, reversed) => {
-      const previous = reversed[index + 1];
-      const change = previous ? snapshot.total - previous.total : 0;
-      const rate = previous ? deltaRate(snapshot.total, previous.total) : 0;
-      const restoredDate = restoredSnapshotDate(snapshot);
-      const when = restoredDate
-        ? { day: restoredDate.split("-").map(Number).join(". ") + ".", time: "과거 종가 복원" }
-        : historyDateParts(snapshot.createdAt);
-      const row = document.createElement("tr");
-      row.innerHTML = `
-        <td class="history-when">${escapeHtml(when.day)}${when.time ? `<small>${escapeHtml(when.time)}</small>` : ""}</td>
-        <td class="number">${money(snapshot.total)}${snapshot.valuation?.fx?.USDKRW?.provisional
-          ? `<div class="snapshot-fx-evidence">환율 지연 · 잠정 평가<br>환율 기준 <span class="snapshot-fx-date">${escapeHtml(snapshot.valuation.fx.USDKRW.date)}</span><details><summary>근거 보기</summary>${escapeHtml(snapshot.valuation.fx.USDKRW.source)}<br>조회 ${escapeHtml(formatDate(snapshot.valuation.fx.USDKRW.retrievedAt))}</details></div>` : ""}</td>
-        <td class="number ${change > 0 ? "positive" : change < 0 ? "negative" : ""}">${previous ? `${change > 0 ? "+" : ""}${money(change)}` : `<span class="muted-value" aria-label="비교 기록 없음">—</span>`}</td>
-        <td class="number ${previous?.total ? (rate > 0 ? "positive" : rate < 0 ? "negative" : "") : ""}">${previous?.total ? `${rate > 0 ? "+" : ""}${percent(rate)}` : `<span class="muted-value" aria-label="${previous ? "기준 총자산 0원으로 계산 불가" : "비교 기록 없음"}">—</span>`}</td>
-        <td>${escapeHtml(restoredDate ? snapshot.qualityIssues.join(" · ") : snapshot.note || "")}</td>
-        <td><button class="icon-button" type="button" title="기록 삭제" aria-label="${restoredDate || formatDate(snapshot.createdAt)} 기록 삭제" data-history-delete="${escapeHtml(snapshot.id)}">×</button></td>
-      `;
-      els.historyRows.append(row);
-    });
-  }
+  const groups = historyMonthGroups(snapshots);
+  resetHistoryMonthUI(groups);
+  const fragment = document.createDocumentFragment();
+  groups.forEach((group) => fragment.append(buildHistoryMonth(group)));
+  els.historyRows.replaceChildren(fragment);
   if (hasSnapshots) {
     drawChart(snapshots);
   } else if (els.historyChartDescription) {
@@ -10504,22 +10641,28 @@ function renderHistory() {
 function historyDateParts(value) {
   const date = toDate(value);
   if (!date) return { day: String(value || ""), time: "" };
-  const day = `${date.getFullYear()}. ${date.getMonth() + 1}. ${date.getDate()}.`;
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const seoul = new Date(date.getTime() + 9 * 3_600_000);
+  const day = `${seoul.getUTCFullYear()}. ${seoul.getUTCMonth() + 1}. ${seoul.getUTCDate()}.`;
+  const hours = String(seoul.getUTCHours()).padStart(2, "0");
+  const minutes = String(seoul.getUTCMinutes()).padStart(2, "0");
   return { day, time: `${hours}:${minutes}` };
+}
+
+function historySnapshotLabel(snapshot) {
+  const restoredDate = restoredSnapshotDate(snapshot);
+  if (restoredDate) return `${restoredDate.split("-").map(Number).join(". ")}. 과거 종가 복원`;
+  const { day, time } = historyDateParts(snapshot.createdAt);
+  return [day, time].filter(Boolean).join(" ");
 }
 
 function filteredHistorySnapshots() {
   const range = uiState.historyRange;
-  if (range === "ALL") return state.snapshots;
-  const now = new Date();
-  const start = new Date(0);
-  if (range === "30D") start.setTime(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  if (range === "90D") start.setTime(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-  if (range === "YTD") start.setFullYear(now.getFullYear(), 0, 1);
-  start.setHours(0, 0, 0, 0);
-  return state.snapshots.filter((snapshot) => new Date(snapshot.createdAt) >= start);
+  const today = seoulSnapshotDate();
+  const start = range === "30D" ? shiftSnapshotDate(today, -30)
+    : range === "90D" ? shiftSnapshotDate(today, -90)
+      : range === "YTD" ? `${today.slice(0, 4)}-01-01` : "";
+  return state.snapshots.filter((snapshot) => !start || seoulSnapshotDate(snapshot.createdAt) >= start)
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
 }
 
 function renderHistorySummary(snapshots = state.snapshots) {
@@ -10743,7 +10886,8 @@ function drawXAxisLabels(ctx, snapshots, xFor, left, right, plotBottom, height, 
     ctx.moveTo(x, plotBottom);
     ctx.lineTo(x, axisY);
     ctx.stroke();
-    ctx.fillText(chartDateLabel(snapshots[index]?.createdAt), x, labelY);
+    const [, month, day] = seoulSnapshotDate(snapshots[index].createdAt).split("-").map(Number);
+    ctx.fillText(`${month}. ${day}.`, x, labelY);
   });
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
@@ -13682,7 +13826,7 @@ els.historyRows?.addEventListener("click", async (event) => {
   if (!button) return;
   const snapshot = state.snapshots.find((item) => item.id === button.dataset.historyDelete);
   if (!snapshot) return;
-  if (!confirm(`${formatDate(snapshot.createdAt)} 조회 기록을 삭제할까요?\n총자산 ${money(snapshot.total)} 기록만 삭제되고 자산 원장은 유지됩니다.`)) return;
+  if (!confirm(`${historySnapshotLabel(snapshot)} 조회 기록을 삭제할까요?\n총자산 ${money(snapshot.total)} 기록만 삭제되고 자산 원장은 유지됩니다.`)) return;
   const before = [...state.snapshots];
   state.snapshots = state.snapshots.filter((item) => item.id !== snapshot.id);
   if (!persist() || !await flushHistoryPersistence()) {

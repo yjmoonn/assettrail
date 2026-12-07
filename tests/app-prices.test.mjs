@@ -155,7 +155,10 @@ appNavItems.at(-1).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Hom
 assert.equal(window.document.activeElement, appNavItems[0]);
 assert.equal(window.location.hash, "#dashboard");
 
-assert.equal(window.document.querySelectorAll("table > caption.sr-only").length, 5);
+// Empty/closed monthly history groups do not mount a table; every visible
+// table still has a screen-reader caption and labeled column headers.
+assert.equal(window.document.querySelectorAll("table > caption.sr-only").length, 4);
+assert.equal(window.document.querySelector("#historyRows table"), null);
 assert.equal(
   [...window.document.querySelectorAll("table thead th")].every((header) => header.getAttribute("scope") === "col"),
   true
@@ -395,6 +398,7 @@ window.document.querySelector("#snapshotBtn").click();
 await new Promise((resolve) => window.setTimeout(resolve, 30));
 assert.match(window.document.querySelector("#historySummary").textContent, /기록 수/);
 assert.match(window.document.querySelector("#historySummary").textContent, /1회/);
+assert.ok(window.document.querySelector("#historyRows details[open] table > caption.sr-only"));
 assert.match(window.document.querySelector("#appNotice").textContent, /조회 기록을 저장했습니다/);
 const savedAfterSnapshot = JSON.parse(window.localStorage.getItem("finance-ledger-retirement-v1"));
 assert.equal(savedAfterSnapshot.schemaVersion, 11);
