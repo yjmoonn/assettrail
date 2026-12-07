@@ -14,3 +14,6 @@ console.log("Deploy workflow scheduling, retries, and CI gates passed.");
 
 assert.match(workflow, /20 1,2 \* \* 2-6/);
 assert.ok(workflow.indexOf("Load previous valid prices") < workflow.indexOf("name: Generate prices"));
+// A rerun must select only its own uploaded artifact. Give the artifact
+// listing time to become visible before Pages queries it.
+assert.match(workflow, /name: Upload static site[\s\S]*?name: github-pages-\$\{\{ github\.run_attempt \}\}[\s\S]*?name: Allow Pages artifact registration\s*\n\s*run: sleep 15[\s\S]*?name: Deploy[\s\S]*?artifact_name: github-pages-\$\{\{ github\.run_attempt \}\}/);
