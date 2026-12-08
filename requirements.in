@@ -1,0 +1,7 @@
+# Direct dependencies for the market-data generator. Resolve with:
+# python -m piptools compile --generate-hashes --allow-unsafe --output-file=requirements.txt requirements.in
+setuptools==84.2.1
+exchange-calendars==4.13.2
+pykrx==1.2.10
+requests==2.34.2
+yfinance==0.2.66

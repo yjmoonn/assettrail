@@ -10,7 +10,7 @@ const server = createServer(async (req, res) => {
     if (pathname === '/firebase-config.js') { res.setHeader('content-type','text/javascript'); return res.end('window.firebaseConfig = {};'); }
     if (pathname === '/prices.json') { res.setHeader('content-type','application/json'); return res.end(JSON.stringify({ generatedAt:new Date().toISOString(), prices:{KRX:{'005930':{close:15000,date:'2026-11-06',name:'테스트 주식'}},US:{}}, fx:{USDKRW:{rate:1300,date:'2026-11-06'}}, errors:[] })); }
     const file = path.join(root, pathname === '/' ? 'index.html' : pathname);
-    res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.html') ? 'text/html' : 'application/json');
+    res.setHeader('content-type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.html') ? 'text/html' : file.endsWith('.woff2') ? 'font/woff2' : 'application/json');
     res.end(await readFile(file));
   } catch { res.writeHead(404); res.end(); }
 });

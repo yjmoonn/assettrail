@@ -10,6 +10,15 @@ updates:
       timezone: Asia/Seoul
     open-pull-requests-limit: 5
 
+  - package-ecosystem: npm
+    directory: /functions
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:05"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 5
+
   - package-ecosystem: pip
     directory: /
     schedule:

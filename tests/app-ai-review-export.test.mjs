@@ -38,8 +38,8 @@ const reviewEngineScriptIndex = scriptSources.findIndex((src) => src.startsWith(
 const appScriptIndex = scriptSources.findIndex((src) => src.startsWith("app.js"));
 assert.ok(reviewEngineScriptIndex >= 0);
 assert.ok(appScriptIndex > reviewEngineScriptIndex);
-assert.equal(scriptSources[reviewEngineScriptIndex], "ai-review-export-engine.js?v=20261013-delayed-fx-save");
-assert.equal(scriptSources[appScriptIndex], "app.js?v=20261207-monthly-history");
+assert.equal(scriptSources[reviewEngineScriptIndex], "ai-review-export-engine.js?v=20261208-security-p0");
+assert.equal(scriptSources[appScriptIndex], "app.js?v=20261208-security-p0");
 
 // buildAiReviewInput maps existing deterministic calculations into the engine allowlist contract.
 const inputSource = sourceBetween("function buildAiReviewInput", "function aiReviewMarkdown");
@@ -436,7 +436,7 @@ assert.deepEqual(Object.keys(mappedInput).sort(), [
   "snapshotId",
   "valuationStatus"
 ]);
-assert.equal(mappedInput.snapshotId, "sensitive-snapshot-id");
+assert.equal(mappedInput.snapshotId, "export-snapshot");
 assert.equal(mappedInput.snapshotCreatedAt, "2026-07-31T00:00:00.000Z");
 assert.equal(mappedInput.valuationStatus, "SNAPSHOT_VALUATION_AVAILABLE");
 assert.equal(mappedInput.asOfDate, "2026-07-31");
@@ -448,12 +448,12 @@ assert.deepEqual(
     `${position.assetType}:${position.ticker || ""}:${position.accountClass}:${position.accountName}`
   )),
   [
-    "CASH::GENERAL:생활비 계좌",
-    "KRX:005930:GENERAL:키움증권 일반",
-    "KRX:005930:ISA:키움증권 ISA",
-    "KRX:069500:GENERAL:국내 ETF 계좌",
-    "MANUAL::PENSION:퇴직연금 계좌",
-    "US:MSFT:GENERAL:미국주식 계좌"
+    "CASH::GENERAL:계좌 1",
+    "KRX:005930:GENERAL:계좌 2",
+    "KRX:005930:ISA:계좌 3",
+    "KRX:069500:GENERAL:계좌 4",
+    "MANUAL::PENSION:계좌 5",
+    "US:MSFT:GENERAL:계좌 6"
   ]
 );
 assert.equal(
@@ -485,19 +485,19 @@ mappedInput.portfolio.positions.forEach((position) => {
   ].sort());
 });
 assert.equal(
-  mappedInput.portfolio.positions.find((position) => position.accountName === "키움증권 ISA")?.quantity,
+  mappedInput.portfolio.positions.find((position) => position.accountName === "계좌 3")?.quantity,
   2
 );
 assert.equal(
-  mappedInput.portfolio.positions.find((position) => position.accountName === "키움증권 ISA")?.appliedPrice,
+  mappedInput.portfolio.positions.find((position) => position.accountName === "계좌 3")?.appliedPrice,
   55000
 );
 assert.equal(
-  mappedInput.portfolio.positions.find((position) => position.accountName === "키움증권 ISA")?.marketValueKRW,
+  mappedInput.portfolio.positions.find((position) => position.accountName === "계좌 3")?.marketValueKRW,
   110000
 );
 assert.equal(
-  mappedInput.portfolio.positions.find((position) => position.accountName === "키움증권 일반")?.marketValueKRW,
+  mappedInput.portfolio.positions.find((position) => position.accountName === "계좌 2")?.marketValueKRW,
   55000
 );
 assert.equal(mappedInput.portfolio.positions.find((position) => position.ticker === "MSFT")?.marketValueKRW, 237500);
@@ -515,9 +515,12 @@ mappedInput.portfolio.targetComparison.items.forEach((row) => {
 });
 
 const mappedSerialized = JSON.stringify(mappedInput);
+["키움증권 ISA", "키움증권 일반", "미국주식 계좌", "국내 ETF 계좌", "생활비 계좌", "퇴직연금 계좌"]
+  .forEach((name) => assert.equal(mappedSerialized.includes(name), false));
 [
   "sensitive-user-uid",
   "sensitive-user@example.com",
+  "sensitive-snapshot-id",
   "조회 기록 저장 후 바뀐 계좌명",
   "sensitive-asset-id-a",
   "sensitive-event-id",
@@ -529,6 +532,13 @@ const mappedSerialized = JSON.stringify(mappedInput);
 
 const fetchCountBeforeExport = fetchCount;
 const storageBeforeExport = window.localStorage.getItem("finance-ledger-retirement-v1");
+let consentPreview = "";
+window.confirm = (message) => { consentPreview = String(message); return false; };
+window.document.querySelector("#exportAiCheckPackageBtn").click();
+assert.equal(downloads.length, 0, "declining consent must not create a file");
+assert.match(consentPreview, /수량/);
+assert.match(consentPreview, /평가액/);
+window.confirm = () => true;
 window.document.querySelector("#exportAiCheckPackageBtn").click();
 assert.equal(downloads.length, 1);
 assert.equal(downloads[0].filename, "assettrail-ai-review-2026-07-31.md");
@@ -553,7 +563,7 @@ assert.equal(downloadedPackage.privacy.quantitiesIncluded, true);
 assert.equal(downloadedPackage.privacy.accountNamesIncluded, true);
 assert.equal(downloadedPackage.privacy.transactionRowsIncluded, false);
 assert.equal(downloadedPackage.privacy.freeTextIncluded, false);
-assert.equal(downloadedPackage.snapshotId, "sensitive-snapshot-id");
+assert.equal(downloadedPackage.snapshotId, "export-snapshot");
 assert.equal(downloadedPackage.snapshotCreatedAt, "2026-07-31T00:00:00.000Z");
 assert.equal(downloadedPackage.valuationStatus, "SNAPSHOT_VALUATION_AVAILABLE");
 assert.equal(downloadedPackage.portfolio.totalMarketValueKRW, 552785);
@@ -561,9 +571,9 @@ assert.deepEqual(
   Array.from(downloadedPackage.portfolio.positions, (position) => position.instrumentKey),
   ["CASH", "KRX:005930", "KRX:005930", "KRX:069500", "MANUAL", "US:MSFT"]
 );
-assert.equal(downloadedPackage.portfolio.positions.find((position) => position.accountName === "키움증권 ISA")?.quantity, 2);
-assert.equal(downloadedPackage.portfolio.positions.find((position) => position.accountName === "키움증권 ISA")?.appliedPrice, 55000);
-assert.equal(downloadedPackage.portfolio.positions.find((position) => position.accountName === "키움증권 ISA")?.accountClass, "ISA");
+assert.equal(downloadedPackage.portfolio.positions.find((position) => position.accountName === "계좌 3")?.quantity, 2);
+assert.equal(downloadedPackage.portfolio.positions.find((position) => position.accountName === "계좌 3")?.appliedPrice, 55000);
+assert.equal(downloadedPackage.portfolio.positions.find((position) => position.accountName === "계좌 3")?.accountClass, "ISA");
 assert.equal(downloadedPackage.portfolio.positions.find((position) => position.ticker === "MSFT")?.fxRate, 1250);
 assert.equal(downloadedPackage.portfolio.positions.find((position) => position.assetType === "CASH")?.market, null);
 assert.equal(downloadedPackage.portfolio.targetComparison.status, "DEFAULT_NOT_CONFIRMED");
@@ -590,7 +600,7 @@ downloadedPackage.portfolio.targetComparison.items.forEach((row) => {
   "국내 ETF 계좌",
   "생활비 계좌",
   "퇴직연금 계좌"
-].forEach((accountName) => assert.equal(markdown.includes(accountName), true, `saved account name missing: ${accountName}`));
+].forEach((accountName) => assert.equal(markdown.includes(accountName), false, `original account name leaked: ${accountName}`));
 assert.match(window.document.querySelector("#aiCheckPackageStatus").textContent, /점검 파일을 만들었습니다/);
 
 // A v1 valuation keeps its saved quantities and values, but never guesses historical account names.
@@ -615,7 +625,7 @@ assert.match(window.document.querySelector("#aiCheckPackageStatus").textContent,
 // A legacy latest snapshot stays explicit and never falls back to current assets or prices.
 window.__aiReviewExportTestApi.setLegacySnapshot();
 const legacyMappedInput = window.__aiReviewExportTestApi.input();
-assert.equal(legacyMappedInput.snapshotId, "legacy-snapshot-id");
+assert.equal(legacyMappedInput.snapshotId, "export-snapshot");
 assert.equal(legacyMappedInput.valuationStatus, "MISSING_LEGACY_SNAPSHOT_VALUATION");
 assert.equal(legacyMappedInput.portfolio.totalMarketValueKRW, 777000);
 assert.deepEqual(Array.from(legacyMappedInput.portfolio.positions), []);

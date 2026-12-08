@@ -69,7 +69,7 @@ const routeHandler = async route => {
      history: () => { setActiveView('JOURNAL'); renderHistory(); }
    };`;
   }
-  return route.fulfill({ body, contentType: file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/html' });
+  return route.fulfill({ body, contentType: file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.woff2') ? 'font/woff2' : 'text/html' });
  } catch { console.log('test missing asset', path); return route.fulfill({ status: 404, body: '' }); }
 };
 await context.route('**/*', routeHandler);

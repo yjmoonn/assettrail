@@ -478,7 +478,7 @@ ETF 투시 화면은 현재 숨겨져 있다. 아래 카탈로그 계약과 기�
 `ai-review-export-engine.js`는 설정에서 내려받는 `ASSETTRAIL_AI_REVIEW_V3` 패키지를
 만든다. 파일은 고정 `ASSETTRAIL_MONTHLY_REVIEW_PROMPT_V3`와 검증 가능한 JSON을 한
 Markdown 안에 담는다. 가장 최근에 저장한 조회 기록의 계좌별 종목 수량·확정 종가·
-가격일·환율·원화 평가액·계좌분류·저장 당시 `accountName`과 CASH·MANUAL 저장액,
+가격일·환율·원화 평가액·계좌분류·내보내기 시 가명으로 변환된 `accountName`과 CASH·MANUAL 저장액,
 포트폴리오 자산군·포지션 상대 비중,
 Top 1·Top 5·HHI,
 검증된 TWR·XIRR·낙폭·변동성, 은퇴 충족률·필요수익률과 월간 점검 상태만 허용한다.
@@ -494,17 +494,14 @@ Top 1·Top 5·HHI,
 `positionKey`는 `instrumentKey`·`accountClass`·`accountName`을 결합한 계좌별 포지션을
 식별한다. `asOfDate`는 조회 기록
 저장일, 종목별 실제 가격일은 `priceAsOf`다. `snapshotId`, `snapshotCreatedAt`,
-`valuationStatus`로 근거 기록을 식별한다. 계좌명이 없는
+`valuationStatus`로 근거 기록을 식별한다. 앱은 실제 내부 스냅샷 ID 대신 파일 내부 식별자를 사용한다. 계좌명이 없는
 `assettrail.snapshot-valuation.v1`은 현재 자산과 결합해 이름을 추정하지 않고
 `MISSING_SNAPSHOT_ACCOUNT_NAMES`로 표시해 계좌별 판단을 유보하고 재저장을 안내한다.
 종목별 내역이 없는 더 오래된
 조회 기록도 현재 자산이나 가격표로 대체하지 않고
 `MISSING_LEGACY_SNAPSHOT_VALUATION`으로 표시한다.
 
-계좌별 진단에 필요한 `accountName`은 포함한다. UID·이메일, 자산명, 내부 자산·거래 ID,
-원거래, 거래 행, 자유 메모와 URL은 제외한다. 사용자가 계좌명에 계좌번호·이메일 등
-민감정보를 입력했다면 자산에서 계좌명을 수정하고 조회 기록을 다시 저장한 뒤 외부 AI에
-첨부해야 한다. `privacy` 필드는 종목별 절대 평가액·수량·계좌명 포함 여부와 거래 행·
+계좌별 진단에 필요한 `accountName` 필드는 실제 명칭 대신 파일 내부에서 계좌를 구분하는 가명이다. UID·이메일, 원래 계좌명, 자산명, 내부 자산·거래·조회 기록 ID, 원거래, 거래 행, 자유 메모와 URL은 제외한다. 가명화된 자료도 정확한 금액·수량과 투자 관심을 포함하므로 익명정보로 간주하지 않는다. 사용자가 포함 항목을 확인하고 동의한 경우에만 파일을 만든다. `privacy` 필드는 종목별 절대 평가액·수량·계좌명 포함 여부와 거래 행·
 자유 텍스트, 네트워크 요청 및 앱 데이터 저장 쓰기 여부를 명시한다. digest는 `generatedAt`을
 제외한 안정 콘텐츠의 canonical JSON SHA-256이며, exact-key 검증을 통과한 경우에만
 Markdown으로 내려받는다.

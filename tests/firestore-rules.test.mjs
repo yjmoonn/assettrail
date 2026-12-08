@@ -5,9 +5,11 @@ import {
   assertSucceeds,
   initializeTestEnvironment
 } from "@firebase/rules-unit-testing";
-import { deleteDoc, doc, getDoc, setDoc } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, setDoc, writeBatch } from "firebase/firestore";
 
-const PROJECT_ID = "assettrail-6f676";
+// This suite must never use the real Firebase project or a network emulator.
+assert.match(process.env.FIRESTORE_EMULATOR_HOST || "", /^(?:127\.0\.0\.1|localhost|\[::1\]):[0-9]+$/);
+const PROJECT_ID = "demo-assettrail-security";
 const DATA_PATH = "users/alice/financeData/primary";
 const LEDGER_EVENT_PATH = `${DATA_PATH}/ledgers/ledger-1/events/event-1`;
 const LEDGER_BACKUP_PATH = `${DATA_PATH}/backups/schema-v4-revision-1`;
@@ -109,6 +111,23 @@ try {
     })
   );
 
+  // New primary documents support the historical flat formats as well as
+  // current v11 data. Validate envelope limits, not arbitrary nested legacy
+  // values, which remain available for migration and backup.
+  const primaryFixture = {
+    schemaVersion: 11, assets: [], decisionProfiles: [], watchlist: [], realizedTrades: [],
+    tradeJournalEntries: [], ledgerMeta: { activeLedgerId: "ledger-1", eventCount: 1 },
+    snapshots: [], performanceObservations: [], meta: {},
+    portfolioTargets: {}, policyProfile: {}, contributionPlan: {},
+    retirementScenarios: [], retirement: {}, revision: 1, updatedAt: ISO_DATE
+  };
+  await assertSucceeds(setDoc(aliceDoc, primaryFixture));
+  await assertFails(setDoc(aliceDoc, { ...primaryFixture, assets: {} }));
+  await assertFails(setDoc(aliceDoc, { ...primaryFixture, assets: Array(2001).fill(null) }));
+  await assertFails(setDoc(aliceDoc, { ...primaryFixture, revision: -1 }));
+  await assertFails(setDoc(aliceDoc, { ...primaryFixture, unexpected: true }));
+  await assertFails(setDoc(aliceDoc, { ...primaryFixture, ledgerMeta: { eventCount: 50001 } }));
+
   const snapshot = await assertSucceeds(getDoc(aliceDoc));
   assert.equal(snapshot.exists(), true);
   assert.deepEqual(snapshot.data().assets, []);
@@ -134,6 +153,12 @@ try {
     fxRate: 1
   };
   await assertSucceeds(setDoc(aliceLedgerEvent, eventPayload));
+  const anotherEvent = doc(aliceDb, `${DATA_PATH}/ledgers/ledger-1/events/event-2`);
+  const anotherEventPayload = { ...eventPayload, eventId: "event-2" };
+  await assertFails(setDoc(anotherEvent, { ...anotherEventPayload, note: "x".repeat(10001) }));
+  await assertFails(setDoc(anotherEvent, { ...anotherEventPayload, type: "UNSUPPORTED" }));
+  await assertFails(setDoc(anotherEvent, { ...anotherEventPayload, amount: "1000" }));
+  await assertSucceeds(setDoc(anotherEvent, { ...anotherEventPayload, sequence: 1, note: "합성 입금" }));
   assert.equal((await assertSucceeds(getDoc(aliceLedgerEvent))).data().eventId, "event-1");
   await assertSucceeds(setDoc(aliceLedgerEvent, eventPayload));
   await assertFails(setDoc(aliceLedgerEvent, { ...eventPayload, amount: 2000 }));
@@ -144,8 +169,27 @@ try {
   await assertFails(setDoc(guestViewOfAliceLedgerEvent, eventPayload));
   await assertFails(setDoc(unexpectedDirectEvent, eventPayload));
 
+  // The app uses up to 400 pending events in a write transaction. Verify the
+  // same-owner marker check preserves a normal large atomic write batch.
+  const batch = writeBatch(aliceDb);
+  for (let index = 0; index < 400; index += 1) {
+    const eventId = `batch-${index}`;
+    batch.set(doc(aliceDb, `${DATA_PATH}/ledgers/ledger-2/events/${eventId}`), {
+      ...eventPayload, eventId, sequence: index
+    });
+  }
+  batch.set(aliceDoc, primaryFixture);
+  await assertSucceeds(batch.commit());
+
   const backupPayload = { sourceSchemaVersion: 4, sourceRevision: 1, createdAt: ISO_DATE, state: { assets: [] } };
   await assertSucceeds(setDoc(aliceLedgerBackup, backupPayload));
+  const additionalBackup = doc(aliceDb, `${DATA_PATH}/backups/conflict-v11-revision-2`);
+  await assertFails(setDoc(additionalBackup, { ...backupPayload, state: [] }));
+  await assertFails(setDoc(additionalBackup, { ...backupPayload, reason: "UNKNOWN" }));
+  await assertSucceeds(setDoc(additionalBackup, {
+    sourceSchemaVersion: 11, sourceRevision: 2, createdAt: ISO_DATE,
+    reason: "FORCED_CONFLICT_UPLOAD", state: primaryFixture
+  }));
   await assertSucceeds(getDoc(aliceLedgerBackup));
   await assertSucceeds(setDoc(aliceLedgerBackup, backupPayload));
   await assertFails(setDoc(aliceLedgerBackup, { ...backupPayload, sourceRevision: 2 }));
@@ -270,6 +314,38 @@ try {
   await assertFails(deleteDoc(alicePriceRequest));
   await assertFails(deleteDoc(legacyPriceRequest));
 
+  // An admin-only erasure marker closes the data boundary before deletion.
+  // Simulate both the erasure-in-progress marker and a separate owner's normal state.
+  const aliceMarker = doc(aliceDb, "accountErasures/alice");
+  await assertFails(setDoc(aliceMarker, { state: "deleting" }));
+  await assertFails(getDoc(aliceMarker));
+  await assertFails(setDoc(doc(aliceDb, "users/alice/system/historicalPriceQuota"), { minuteCount: 0 }));
+  await assertFails(getDoc(doc(aliceDb, "system/historicalPriceQuota")));
+  await assertSucceeds(setDoc(doc(bobDb, "users/bob/financeData/primary"), primaryFixture));
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "accountErasures/alice"), { state: "deleting", leaseExpiresAtMs: 1 });
+  });
+  await assertFails(getDoc(aliceDoc));
+  await assertFails(setDoc(aliceDoc, primaryFixture));
+  await assertFails(deleteDoc(aliceDoc));
+  await assertFails(getDoc(aliceLedgerEvent));
+  await assertFails(setDoc(aliceLedgerEvent, eventPayload));
+  await assertFails(getDoc(aliceLedgerBackup));
+  await assertFails(setDoc(aliceLedgerBackup, backupPayload));
+  await assertFails(getDoc(aliceHistoryChunk));
+  await assertFails(setDoc(aliceHistoryChunk, performanceChunk));
+  await assertFails(getDoc(aliceAnalysisPreferences));
+  await assertFails(setDoc(aliceAnalysisPreferences, { primaryBenchmark: "SP500" }));
+  await assertFails(getDoc(aliceAnalysisDoc));
+  await assertFails(deleteDoc(aliceMarker));
+  await assertSucceeds(getDoc(doc(bobDb, "users/bob/financeData/primary")));
+
+  // Retain the existing owner's standalone primary-delete contract outside
+  // account erasure. The callable handles recursive/account-wide deletion.
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await deleteDoc(doc(context.firestore(), "accountErasures/alice"));
+  });
   await assertSucceeds(deleteDoc(aliceDoc));
 } finally {
   await testEnv.cleanup();

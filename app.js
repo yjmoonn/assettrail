@@ -1,4 +1,6 @@
 const STORAGE_KEY = "finance-ledger-retirement-v1";
+const TRUSTED_DEVICE_KEY = "assettrail:trusted-device-v1";
+const DEVICE_ERASURE_MARKER_SUFFIX = ":device-erasure-generation-v1";
 const STATE_SCHEMA_VERSION = 11;
 const CLOUD_DOC_ID = "primary";
 const CLOUD_PAYLOAD_MAX_BYTES = 900 * 1024;
@@ -221,6 +223,8 @@ let cloud = {
   functions: null,
   requestPriceRefresh: null,
   getHistoricalPrices: null,
+  deleteMyAccount: null,
+  reauthenticateWithPopup: null,
   collection: null,
   getDocs: null,
   deleteDoc: null,
@@ -229,6 +233,25 @@ let cloud = {
   authGeneration: 0
 };
 let activeStorageKey = STORAGE_KEY;
+let activeDeviceErasureMarker = readDeviceErasureMarker(activeStorageKey);
+let deviceScopeInvalidated = false;
+let deviceErasureWriter = null;
+// A local storage key is not an authentication boundary: guard every pending UI action
+// with an in-memory generation, and hide all account views before any asynchronous switch.
+let accountScopeLocked = false;
+let journalAiPreviewContext = null;
+let accountErasureInFlight = false;
+const IDLE_PRIVACY_LOCK_MS = 15 * 60 * 1000;
+const IDLE_PRIVACY_KEY_PREFIX = "assettrail:idle-activity-v1:";
+let idlePrivacyTimer = null;
+let idlePrivacyUid = null;
+let idleLastActivityAt = 0;
+let accountAuthHold = false;
+let clearedAccountScope = null;
+let signOutOperation = null;
+let authTransitionOperation = null;
+let authTransitionUid = null;
+const pendingLocalScopeTasks = new Map();
 let cloudWriteInFlight = null;
 
 let priceBook = {
@@ -257,6 +280,7 @@ let priceBook = {
 let activePriceFileUrl = PRICE_FILE_PATH;
 let priceLoadGeneration = 0;
 let snapshotSaveInFlight = false;
+let snapshotSaveContext = null;
 let symbolLoadPromise = null;
 let symbolsLoaded = false;
 let symbolLoadFailed = false;
@@ -482,6 +506,18 @@ const els = {
   toggleAssetFormBtn: document.querySelector("#toggleAssetFormBtn"),
   loginBtn: document.querySelector("#loginBtn"),
   logoutBtn: document.querySelector("#logoutBtn"),
+  trustedDevice: document.querySelector("#trustedDevice"),
+  forgetLocalAccountBtn: document.querySelector("#forgetLocalAccountBtn"),
+  privacyLock: document.querySelector("#accountPrivacyLock"),
+  privacyLockMessage: document.querySelector("#accountPrivacyLockMessage"),
+  privacyLockRetryBtn: document.querySelector("#accountPrivacyLockRetryBtn"),
+  privacyLockActions: document.querySelector("#accountPrivacyLockActions"),
+  deleteAccountBtn: document.querySelector("#deleteAccountBtn"),
+  accountErasureStatus: document.querySelector("#accountErasureStatus"),
+  aiJournalPreviewDialog: document.querySelector("#aiJournalPreviewDialog"),
+  aiJournalPreviewText: document.querySelector("#aiJournalPreviewText"),
+  aiJournalPreviewCancel: document.querySelector("#aiJournalPreviewCancel"),
+  aiJournalPreviewCopy: document.querySelector("#aiJournalPreviewCopy"),
   cloudSyncBtn: document.querySelector("#cloudSyncBtn"),
   exportBtn: document.querySelector("#exportBtn"),
   jsonImportBtn: document.querySelector("#jsonImportBtn"),
@@ -854,11 +890,46 @@ function storageKeyForUser(user) {
   return user?.uid ? `${STORAGE_KEY}:user:${user.uid}` : STORAGE_KEY;
 }
 
+function deviceErasureMarkerKey(scope) {
+  return `${scope}${DEVICE_ERASURE_MARKER_SUFFIX}`;
+}
+
+function readDeviceErasureMarker(scope) {
+  try { return localStorage.getItem(deviceErasureMarkerKey(scope)); }
+  catch { return null; }
+}
+
+function deviceErasurePending(marker) {
+  return typeof marker === "string" && marker.startsWith("pending:");
+}
+
+function deviceMarkerIsCurrent(scope, marker) {
+  return !deviceErasurePending(marker) && readDeviceErasureMarker(scope) === marker;
+}
+
+function invalidateDeviceScope() {
+  if (deviceScopeInvalidated || deviceErasureWriter === activeStorageKey) return;
+  deviceScopeInvalidated = true;
+  lockAccountScope({
+    holdAuthChanges: true,
+    message: "이 기기의 다른 탭에서 사용자 데이터 정리를 시작했습니다. 이전 화면과 동기화를 잠갔습니다. 이 탭을 닫고 정리 완료 후 앱을 다시 열어 주세요."
+  });
+}
+
+function guardDeviceScope() {
+  if (deviceScopeInvalidated) return false;
+  if (deviceMarkerIsCurrent(activeStorageKey, activeDeviceErasureMarker)) return true;
+  invalidateDeviceScope();
+  return false;
+}
+
 function loadState(storageKey = activeStorageKey) {
+  const marker = readDeviceErasureMarker(storageKey);
   const fallback = defaultState();
   let raw = null;
 
   try {
+    if (!deviceMarkerIsCurrent(storageKey, marker)) throw new Error("기기 데이터 정리 중에는 로컬 데이터를 읽지 않습니다.");
     raw = localStorage.getItem(storageKey);
     if (!raw) return { ok: true, state: fallback, error: null, raw: null, historyMeta: null, migrationPending: false };
     const saved = JSON.parse(raw);
@@ -869,6 +940,7 @@ function loadState(storageKey = activeStorageKey) {
     if (Number.isSafeInteger(sourceVersion) && sourceVersion < STATE_SCHEMA_VERSION) {
       const backupKey = `${storageKey}:migration-backup:v${sourceVersion}-to-v${STATE_SCHEMA_VERSION}`;
       try {
+        if (!deviceMarkerIsCurrent(storageKey, marker)) throw new Error("기기 데이터 영역이 바뀌었습니다.");
         localStorage.setItem(backupKey, raw);
         if (localStorage.getItem(backupKey) !== raw) throw new Error("마이그레이션 백업 검증에 실패했습니다.");
       } catch (error) {
@@ -900,13 +972,17 @@ function loadState(storageKey = activeStorageKey) {
   }
 }
 
-function persist() {
+function persist({ allowLocked = false } = {}) {
+  if (!guardDeviceScope() || (accountScopeLocked && !allowLocked)) return false;
   if (storageWritesBlocked || historyStorage.blocked) {
     reportStorageFailure("기존 로컬 데이터를 보호하기 위해 자동 저장을 중단했습니다. 올바른 백업 파일을 가져오거나 클라우드 데이터를 다시 불러오세요.");
     return false;
   }
   try {
-    localStorage.setItem(activeStorageKey, JSON.stringify(localPrimarySafeState()));
+    const raw = JSON.stringify(localPrimarySafeState());
+    if (!guardDeviceScope()) return false;
+    localStorage.setItem(activeStorageKey, raw);
+    if (!guardDeviceScope()) return false;
     if (historyStorage.fallback) {
       rememberSavedHistory();
       historyStorage.savedFingerprint = historyProbeFingerprint();
@@ -996,6 +1072,7 @@ function loadExternalDataStore() {
 }
 
 function persistExternalDataStore(candidate = externalDataStore) {
+  if (!guardDeviceScope() || accountScopeLocked) throw new Error("사용자 기기 데이터 영역이 바뀌었습니다.");
   if (storageWritesBlocked) {
     throw new Error("보호 중인 원본 데이터가 있어 외부 데이터도 저장하지 않았습니다.");
   }
@@ -1027,8 +1104,9 @@ function persistExternalDataStore(candidate = externalDataStore) {
   if (serializedByteLength(serialized) > EXTERNAL_DATA_STORE_MAX_BYTES) {
     throw new Error("정규화한 외부 데이터가 750KB 안전 한도를 넘었습니다. 오래된 스냅샷을 내보내 보관한 뒤 범위를 줄이세요.");
   }
+  if (!guardDeviceScope()) throw new Error("사용자 기기 데이터 영역이 바뀌었습니다.");
   localStorage.setItem(key, serialized);
-  if (localStorage.getItem(key) !== serialized) {
+  if (!guardDeviceScope() || localStorage.getItem(key) !== serialized) {
     throw new Error("외부 데이터 저장 검증에 실패했습니다.");
   }
   externalDataStore = safe;
@@ -1067,6 +1145,7 @@ function loadStoredEtfCatalog() {
 }
 
 function persistEtfCatalog(catalog) {
+  if (!guardDeviceScope() || accountScopeLocked) throw new Error("사용자 기기 데이터 영역이 바뀌었습니다.");
   if (storageWritesBlocked) {
     throw new Error("보호 중인 원본 데이터가 있어 ETF 구성 데이터도 저장하지 않았습니다.");
   }
@@ -1086,8 +1165,9 @@ function persistEtfCatalog(catalog) {
   if (serializedByteLength(serialized) > ETF_CATALOG_MAX_BYTES) {
     throw new Error("ETF 구성 파일은 2MB 이하여야 합니다.");
   }
+  if (!guardDeviceScope()) throw new Error("사용자 기기 데이터 영역이 바뀌었습니다.");
   localStorage.setItem(key, serialized);
-  if (localStorage.getItem(key) !== serialized) {
+  if (!guardDeviceScope() || localStorage.getItem(key) !== serialized) {
     throw new Error("ETF 구성 데이터 저장 검증에 실패했습니다.");
   }
   etfCatalog = safeCatalog;
@@ -1322,6 +1402,11 @@ function historyGenerationId() {
 }
 
 async function stageAndActivateLocalHistory(flat, scope, options = {}) {
+  const marker = Object.hasOwn(options, "deviceMarker") ? options.deviceMarker : activeDeviceErasureMarker;
+  const assertCurrent = () => {
+    if (!deviceMarkerIsCurrent(scope, marker)) throw new Error("기기 데이터 정리로 이전 히스토리 작업을 중단했습니다.");
+  };
+  assertCurrent();
   const repository = historyRepositoryEngine();
   const adapter = options.adapter || historyStorage.adapter;
   if (!repository || !adapter) throw new Error("히스토리 저장소를 사용할 수 없습니다.");
@@ -1329,20 +1414,31 @@ async function stageAndActivateLocalHistory(flat, scope, options = {}) {
     historyId: options.historyId || historyGenerationId(),
     updatedAt: options.updatedAt || new Date().toISOString()
   });
+  assertCurrent();
   await adapter.writeBundle(scope, bundle);
+  assertCurrent();
   const verified = await adapter.readBundle(scope, bundle.manifest.historyId);
+  assertCurrent();
   if (!verified || !repository.validateHistoryBundle(verified).ok) {
     throw new Error("히스토리 세대를 다시 읽어 검증하지 못했습니다.");
   }
   await adapter.setActiveHistoryId(scope, bundle.manifest.historyId);
+  assertCurrent();
   const active = await adapter.readActiveBundle(scope);
+  assertCurrent();
   if (!active || active.manifest.contentFingerprint !== bundle.manifest.contentFingerprint) {
     throw new Error("검증된 히스토리 세대를 활성화하지 못했습니다.");
   }
   return active;
 }
 
-async function initializeLocalHistoryStorage(loadResult = initialStateLoad, scope = activeStorageKey) {
+function initializeLocalHistoryStorage(loadResult = initialStateLoad, scope = activeStorageKey) {
+  return trackLocalScopeTask(scope, initializeLocalHistoryStorageForScope(loadResult, scope));
+}
+
+async function initializeLocalHistoryStorageForScope(loadResult, scope) {
+  const marker = activeDeviceErasureMarker;
+  if (!deviceMarkerIsCurrent(scope, marker)) return false;
   resetHistoryStorageRuntime(scope);
   const runtime = historyStorage;
   if (!loadResult?.ok) {
@@ -1371,11 +1467,12 @@ async function initializeLocalHistoryStorage(loadResult = initialStateLoad, scop
     if (loadResult.migrationPending) {
       try {
         const raw = JSON.stringify(storageSafeState());
+        if (!deviceMarkerIsCurrent(scope, marker)) return false;
         localStorage.setItem(scope, raw);
         if (localStorage.getItem(scope) !== raw) throw new Error(`v${STATE_SCHEMA_VERSION} 호환 저장 검증에 실패했습니다.`);
       } catch (error) {
         try {
-          if (loadResult.raw) localStorage.setItem(scope, loadResult.raw);
+          if (loadResult.raw && deviceMarkerIsCurrent(scope, marker)) localStorage.setItem(scope, loadResult.raw);
         } catch {}
         historyStorage.fallback = false;
         historyStorage.blocked = true;
@@ -1394,7 +1491,8 @@ async function initializeLocalHistoryStorage(loadResult = initialStateLoad, scop
   const storageContextIsCurrent = () => historyStorage === runtime
     && activeStorageKey === scope
     && historyStorage.scope === scope
-    && historyStorage.adapter === adapter;
+    && historyStorage.adapter === adapter
+    && deviceMarkerIsCurrent(scope, marker);
   try {
     adapter = typeof window.assetTrailHistoryAdapterFactory === "function"
       ? window.assetTrailHistoryAdapterFactory(scope)
@@ -1437,6 +1535,7 @@ async function initializeLocalHistoryStorage(loadResult = initialStateLoad, scop
     historyStorage.ready = true;
     rememberSavedHistory(restored);
     const localRaw = JSON.stringify(localPrimarySafeState());
+    if (!storageContextIsCurrent()) return false;
     localStorage.setItem(scope, localRaw);
     if (localStorage.getItem(scope) !== localRaw) throw new Error("분리된 로컬 히스토리 포인터 저장 검증에 실패했습니다.");
     return true;
@@ -1458,6 +1557,7 @@ async function initializeLocalHistoryStorage(loadResult = initialStateLoad, scop
 }
 
 function queueHistoryPersistence() {
+  if (!guardDeviceScope()) return historyStorage.pending;
   if (!historyStorage.ready || historyStorage.blocked || historyStorage.fallback || !historyStorage.adapter) {
     return historyStorage.pending;
   }
@@ -1465,6 +1565,7 @@ function queueHistoryPersistence() {
   if (!repository) return historyStorage.pending;
   const runtime = historyStorage;
   const scope = activeStorageKey;
+  const marker = activeDeviceErasureMarker;
   const flat = historyFlatState();
   let fingerprint;
   try {
@@ -1482,20 +1583,22 @@ function queueHistoryPersistence() {
   let previousHistoryId = null;
   let previousPrimaryRaw = null;
   historyStorage.pending = historyStorage.pending.then(async () => {
-    if (historyStorage !== runtime || historyStorage.blocked || scope !== activeStorageKey || historyStorage.scope !== scope) return;
+    if (historyStorage !== runtime || historyStorage.blocked || scope !== activeStorageKey || historyStorage.scope !== scope
+        || !deviceMarkerIsCurrent(scope, marker)) return;
     if (!adapter) throw new Error("히스토리 저장소 연결이 없습니다.");
     previousHistoryId = runtime.manifest?.historyId || null;
     previousPrimaryRaw = localStorage.getItem(scope);
-    const bundle = await stageAndActivateLocalHistory(flat, scope, { historyId: generationId, adapter });
-    if (historyStorage !== runtime || scope !== activeStorageKey || historyStorage.scope !== scope) return;
+    const bundle = await stageAndActivateLocalHistory(flat, scope, { historyId: generationId, adapter, deviceMarker: marker });
+    if (historyStorage !== runtime || scope !== activeStorageKey || historyStorage.scope !== scope || !deviceMarkerIsCurrent(scope, marker)) return;
     if (historyStorage.blocked) return;
     const primaryRaw = JSON.stringify(localPrimarySafeState(state, bundle.manifest));
+    if (!deviceMarkerIsCurrent(scope, marker)) return;
     localStorage.setItem(scope, primaryRaw);
     if (localStorage.getItem(scope) !== primaryRaw) throw new Error("히스토리 포인터 저장 검증에 실패했습니다.");
     historyStorage.manifest = bundle.manifest;
     historyStorage.savedFingerprint = bundle.manifest.contentFingerprint;
     rememberSavedHistory(flat);
-    if (previousHistoryId && previousHistoryId !== bundle.manifest.historyId) {
+    if (deviceMarkerIsCurrent(scope, marker) && previousHistoryId && previousHistoryId !== bundle.manifest.historyId) {
       try {
         await adapter.deleteBundle(scope, previousHistoryId);
       } catch (error) {
@@ -1504,13 +1607,13 @@ function queueHistoryPersistence() {
     }
   }).catch(async (error) => {
     console.error(error);
-    if (historyStorage === runtime && scope === activeStorageKey && historyStorage.scope === scope) {
+    if (historyStorage === runtime && scope === activeStorageKey && historyStorage.scope === scope && deviceMarkerIsCurrent(scope, marker)) {
       if (adapter && previousHistoryId) {
         try {
           await adapter.setActiveHistoryId(scope, previousHistoryId);
         } catch {}
       }
-      if (historyStorage !== runtime || scope !== activeStorageKey || historyStorage.scope !== scope) return;
+      if (historyStorage !== runtime || scope !== activeStorageKey || historyStorage.scope !== scope || !deviceMarkerIsCurrent(scope, marker)) return;
       try {
         if (previousPrimaryRaw === null) localStorage.removeItem(scope);
         else localStorage.setItem(scope, previousPrimaryRaw);
@@ -1525,9 +1628,10 @@ function queueHistoryPersistence() {
 }
 
 async function flushHistoryPersistence() {
+  if (!guardDeviceScope()) return false;
   queueHistoryPersistence();
   await historyStorage.pending;
-  return !historyStorage.blocked;
+  return guardDeviceScope() && !historyStorage.blocked;
 }
 
 function migrateState(nextState) {
@@ -2107,19 +2211,21 @@ function setPriceStatus(text, online = false) {
   if (els.settingsPriceStatus) els.settingsPriceStatus.textContent = text;
 }
 
-function showUndoNotice(message, undo) {
-  if (!els.appNotice) return;
+function showUndoNotice(message, undo, context = captureAccountScope()) {
+  if (!els.appNotice || !accountScopeIsCurrent(context)) return;
   els.appNotice.hidden = false;
   els.appNotice.innerHTML = `<span>${escapeHtml(message)}</span> <button class="ghost-button" type="button">되돌리기</button>`;
   const button = els.appNotice.querySelector("button");
   button.addEventListener("click", async () => {
+    if (!accountScopeIsCurrent(context)) return;
     button.disabled = true;
     let completed = false;
     try {
-      completed = await undo() !== false;
+      completed = await undo(context) !== false;
     } catch (error) {
       console.error(error);
     }
+    if (!accountScopeIsCurrent(context)) return;
     if (!completed) {
       button.disabled = false;
       return;
@@ -2138,6 +2244,7 @@ function showStatusNotice(message) {
 
 async function initPrices({ createPerformanceObservation = true } = {}) {
   const generation = ++priceLoadGeneration;
+  const context = captureAccountScope();
   setPriceStatus("가격 확인중");
   if (els.priceRefreshBtn) els.priceRefreshBtn.disabled = true;
   symbolLoadPromise = null;
@@ -2151,7 +2258,7 @@ async function initPrices({ createPerformanceObservation = true } = {}) {
     activePriceFileUrl = loaded.url;
     symbolsLoaded = !priceBook.symbolFile;
     applyPricesToAssets();
-    if (createPerformanceObservation) {
+    if (createPerformanceObservation && accountScopeIsCurrent(context)) {
       refreshPerformanceObservation({ source: "AUTOMATIC_PRICE_CLOSE" });
     }
     setPriceStatus(delayedMarketSummary() || (isFxDelayed() ? "주식 갱신 · 환율 지연" : priceBook.generatedAt ? `가격 ${compactDateTime(priceBook.generatedAt)}` : "가격 완료"), !delayedMarketSummary() && !isFxDelayed());
@@ -2310,6 +2417,10 @@ async function initFirebase() {
     cloud.signInWithRedirect = authModule.signInWithRedirect;
     cloud.getRedirectResult = authModule.getRedirectResult;
     cloud.signOut = authModule.signOut;
+    cloud.reauthenticateWithPopup = authModule.reauthenticateWithPopup || null;
+    cloud.setAuthPersistence = authModule.setPersistence;
+    cloud.sessionPersistence = authModule.browserSessionPersistence || authModule.inMemoryPersistence;
+    cloud.trustedPersistence = authModule.browserLocalPersistence;
     cloud.doc = firestoreModule.doc;
     cloud.collection = firestoreModule.collection || null;
     cloud.getDoc = firestoreModule.getDoc;
@@ -2321,24 +2432,28 @@ async function initFirebase() {
       cloud.functions = functionsModule.getFunctions(app);
       cloud.requestPriceRefresh = functionsModule.httpsCallable(cloud.functions, "requestPriceRefresh");
       cloud.getHistoricalPrices = functionsModule.httpsCallable(cloud.functions, "getHistoricalPrices", { timeout: 40_000 });
+      cloud.deleteMyAccount = functionsModule.httpsCallable(cloud.functions, "deleteMyAccount", { timeout: 540_000 });
     }
     cloud.enabled = true;
     cloud.ready = true;
 
-    if (authModule.setPersistence && authModule.browserLocalPersistence) {
-      await authModule.setPersistence(cloud.auth, authModule.browserLocalPersistence);
-    }
+    if (els.trustedDevice) els.trustedDevice.checked = trustedDeviceEnabled();
+    await applyLoginPersistence();
 
     authModule.onAuthStateChanged(cloud.auth, (user) => {
+      if (accountAuthHold) return;
       completeCloudSignIn(user).catch((error) => {
         console.error(error);
         setSyncStatus("불러오기 실패");
+        if (accountScopeLocked && els.privacyLockMessage) {
+          els.privacyLockMessage.textContent = "사용자 데이터를 안전하게 불러오지 못했습니다. 화면을 닫고 다시 열어 주세요.";
+        }
       });
     });
 
     cloud.getRedirectResult(cloud.auth)
       .then(async (result) => {
-        if (result?.user) {
+        if (result?.user && !accountAuthHold) {
           await completeCloudSignIn(result.user);
         }
       })
@@ -2352,23 +2467,211 @@ async function initFirebase() {
   }
 }
 
-async function completeCloudSignIn(user) {
-  if (cloud.user?.uid === user?.uid && cloud.docRef) return;
-  const generation = cloud.authGeneration + 1;
-  cloud.authGeneration = generation;
+function captureAccountScope() {
+  return { generation: cloud.authGeneration, storageKey: activeStorageKey };
+}
+
+function accountScopeIsCurrent(context) {
+  return !accountScopeLocked && Boolean(context)
+    && context.generation === cloud.authGeneration
+    && context.storageKey === activeStorageKey
+    && guardDeviceScope();
+}
+
+function trustedDeviceEnabled() {
+  try { return localStorage.getItem(TRUSTED_DEVICE_KEY) === "true"; }
+  catch { return false; }
+}
+
+async function applyLoginPersistence() {
+  if (!cloud.setAuthPersistence) return;
+  const persistence = trustedDeviceEnabled() ? cloud.trustedPersistence : cloud.sessionPersistence;
+  if (persistence) await cloud.setAuthPersistence(cloud.auth, persistence);
+}
+
+function resetTransientAccountUi() {
+  closeJournalAiPreview();
   pendingCloudConflictFinish?.("later");
-  cancelCloudPush();
-  if (cloudWriteInFlight) {
-    try {
-      await cloudWriteInFlight;
-    } catch (error) {
-      console.error(error);
-    }
+  if (els.cloudConflictCloudMeta) els.cloudConflictCloudMeta.textContent = "";
+  if (els.cloudConflictLocalMeta) els.cloudConflictLocalMeta.textContent = "";
+  closeBrokerCsvDialog();
+  closeAssetDetail({ restoreFocus: false, discardChanges: true });
+  if (els.assetDetailDrawer) els.assetDetailDrawer.textContent = "";
+  externalDataReadToken += 1;
+  etfCatalogReadToken += 1;
+  resetAssetForm();
+  resetSellForm();
+  resetBuyForm();
+  resetCashBalanceForm();
+  resetCashFlowForm();
+  resetJournalForm();
+  resetWatchlistForm();
+  // Forms are outside the persisted model. Discard drafts and visible/hidden previews.
+  els.app?.querySelectorAll('input[type="file"]').forEach((input) => { input.value = ""; });
+  for (const input of [els.snapshotNote, els.dashboardMonthlyConclusion, els.retirementScenarioName,
+    els.assetSearch, els.butlerClipboardText, els.butlerSourceUrl, els.aiReportJson]) {
+    if (input) input.value = "";
   }
-  if (generation !== cloud.authGeneration) return;
-  persist();
-  await flushHistoryPersistence();
-  if (generation !== cloud.authGeneration) return;
+  uiState.assetSearch = "";
+  uiState.accountFilter = "ALL";
+  monthlyReviewFormContextKey = null;
+  snapshotSaveContext = null;
+  snapshotSaveInFlight = false;
+  setSnapshotSaveBusy(false);
+  currentEvidenceEnvelope = null;
+  currentDeterministicReport = null;
+  butlerDataPreview = null;
+  etfAnalysis = null;
+  if (els.appNotice) {
+    els.appNotice.hidden = true;
+    els.appNotice.textContent = "";
+  }
+}
+
+function lockAccountScope({ holdAuthChanges = false, message = "사용자 데이터 영역을 전환하고 있습니다." } = {}) {
+  const generation = ++cloud.authGeneration;
+  accountScopeLocked = true;
+  stopIdlePrivacyTimer();
+  if (holdAuthChanges) accountAuthHold = true;
+  authTransitionOperation = null;
+  authTransitionUid = null;
+  cancelCloudPush();
+  // Writes already submitted to Firestore can complete only in their original user scope.
+  // Do not allow a pending network operation to keep private data visible or hold up sign-out.
+  cloudWriteInFlight = null;
+  cloudPushInFlight = null;
+  if (els.app) els.app.hidden = true;
+  resetTransientAccountUi();
+  els.app?.setAttribute("inert", "");
+  if (els.privacyLockMessage) els.privacyLockMessage.textContent = message;
+  if (els.privacyLockRetryBtn) els.privacyLockRetryBtn.hidden = true;
+  els.privacyLockActions?.replaceChildren();
+  if (els.privacyLock) {
+    els.privacyLock.hidden = false;
+    els.privacyLock.focus({ preventScroll: true });
+  }
+  return generation;
+}
+
+function unlockAccountScope(generation = cloud.authGeneration) {
+  if (generation !== cloud.authGeneration || !guardDeviceScope()) return false;
+  accountScopeLocked = false;
+  accountAuthHold = false;
+  if (els.app) {
+    els.app.hidden = false;
+    els.app.removeAttribute("inert");
+  }
+  if (els.privacyLock) els.privacyLock.hidden = true;
+  els.privacyLockActions?.replaceChildren();
+  return true;
+}
+
+function accountScopeStorageKeys(scope) {
+  return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+    .filter((key) => key === scope
+      || key === `${scope}${EXTERNAL_DATA_STORAGE_SUFFIX}`
+      || key === `${scope}${ETF_CATALOG_STORAGE_SUFFIX}`
+      || key?.startsWith(`${scope}:migration-backup:`));
+}
+
+// Local data only. Caller must explicitly lock the account and obtain consent/backup first.
+function trackLocalScopeTask(scope, operation) {
+  const tasks = pendingLocalScopeTasks.get(scope) || new Set();
+  pendingLocalScopeTasks.set(scope, tasks);
+  tasks.add(operation);
+  return operation.finally(() => {
+    tasks.delete(operation);
+    if (!tasks.size) pendingLocalScopeTasks.delete(scope);
+  });
+}
+
+async function drainLocalScopeTasks(scope) {
+  while (pendingLocalScopeTasks.get(scope)?.size) {
+    await Promise.allSettled([...pendingLocalScopeTasks.get(scope)]);
+  }
+}
+
+async function clearLocalAccountScope(scope) {
+  if (!accountScopeLocked || typeof scope !== "string"
+      || !(scope === STORAGE_KEY || scope.startsWith(`${STORAGE_KEY}:user:`))) {
+    throw new Error("사용자 데이터 영역을 확인한 뒤 다시 시도하세요.");
+  }
+  const activeScope = scope === activeStorageKey;
+  const runtime = activeScope ? historyStorage : null;
+  const markerKey = deviceErasureMarkerKey(scope);
+  const generation = uid();
+  const marker = `pending:${generation}`;
+  const verifyMarker = () => {
+    if (readDeviceErasureMarker(scope) !== marker) throw new Error("다른 탭에서 기기 데이터 정리 작업이 변경됐습니다.");
+  };
+  deviceErasureWriter = scope;
+  try {
+    localStorage.setItem(markerKey, marker);
+    verifyMarker();
+    // Even if clearing fails, never re-persist the pre-erasure in-memory state.
+    if (activeScope) clearedAccountScope = scope;
+    if (runtime) await runtime.pending;
+  // A download or history initialization may still have an IndexedDB transaction
+  // underway when the account is locked; wait for its local work, not network calls.
+  await drainLocalScopeTasks(scope);
+  verifyMarker();
+  // From this point onward a switch must never recreate the cleared account's local data.
+  if (activeScope) {
+    clearedAccountScope = scope;
+    resetHistoryStorageRuntime(scope);
+  }
+  const repository = historyRepositoryEngine();
+  const adapter = runtime?.adapter || (typeof window.assetTrailHistoryAdapterFactory === "function"
+    ? window.assetTrailHistoryAdapterFactory(scope)
+    : window.indexedDB && repository?.createIndexedDbHistoryAdapter({ indexedDB: window.indexedDB }));
+  if (adapter) {
+    if (typeof adapter.clearScope !== "function") throw new Error("장기 기록 삭제 기능을 사용할 수 없습니다.");
+    await adapter.clearScope(scope);
+  } else {
+    // In compatibility mode there is no separate history database. If a split-data
+    // pointer exists, inability to access IndexedDB must not be reported as success.
+    const raw = localStorage.getItem(scope);
+    if (raw && JSON.parse(raw)?.historyMeta) throw new Error("장기 기록 저장소를 열 수 없습니다.");
+  }
+  verifyMarker();
+  for (const key of accountScopeStorageKeys(scope)) localStorage.removeItem(key);
+  if (accountScopeStorageKeys(scope).length) throw new Error("일부 기기 저장 데이터를 지우지 못했습니다.");
+  verifyMarker();
+  localStorage.setItem(markerKey, `done:${generation}`);
+  if (readDeviceErasureMarker(scope) !== `done:${generation}`) throw new Error("기기 데이터 정리 상태를 확인하지 못했습니다.");
+  } finally {
+    deviceErasureWriter = null;
+  }
+}
+
+function completeCloudSignIn(user) {
+  const uid = user?.uid || null;
+  if (accountAuthHold) return Promise.resolve(false);
+  if (authTransitionOperation && authTransitionUid === uid) return authTransitionOperation;
+  if (!accountScopeLocked && cloud.user?.uid === user?.uid && cloud.docRef) return Promise.resolve(true);
+  const operation = switchCloudAccount(user);
+  authTransitionUid = uid;
+  authTransitionOperation = operation;
+  return operation.finally(() => {
+    if (authTransitionOperation === operation) {
+      authTransitionOperation = null;
+      authTransitionUid = null;
+    }
+  });
+}
+
+async function switchCloudAccount(user) {
+  const generation = lockAccountScope();
+  // Keep unsynced local changes. A sign-out or account switch is not an erasure.
+  if (clearedAccountScope !== activeStorageKey) {
+    // In particular, never persist a half-loaded split history over its original pointer.
+    await drainLocalScopeTasks(activeStorageKey);
+    if (generation !== cloud.authGeneration) return false;
+    persist({ allowLocked: true });
+    await flushHistoryPersistence();
+  }
+  if (generation !== cloud.authGeneration) return false;
+  clearedAccountScope = null;
   cloud.user = user;
   cloud.docRef = null;
   cloud.lastPushedFingerprint = null;
@@ -2378,28 +2681,269 @@ async function completeCloudSignIn(user) {
   cloud.schemaBlocked = false;
   cloud.schemaBlockSource = null;
   cloud.schemaBlockVersion = null;
+  cloud.lastErrorCode = null;
   activeStorageKey = storageKeyForUser(user);
+  activeDeviceErasureMarker = readDeviceErasureMarker(activeStorageKey);
+  deviceScopeInvalidated = false;
+  if (!guardDeviceScope()) return false;
   switchAnalysisStores();
   const localLoad = loadState(activeStorageKey);
   storageWritesBlocked = !localLoad.ok;
   protectedStorageRaw = localLoad.ok ? null : localLoad.raw;
   replaceState(localLoad.state);
   await initializeLocalHistoryStorage(localLoad, activeStorageKey);
-  if (generation !== cloud.authGeneration) return;
-  render(false);
+  if (generation !== cloud.authGeneration || !guardDeviceScope()) return false;
+  renderAllViews({ allowLocked: true });
+  if (!unlockAccountScope(generation)) return false;
   updateAuthUi();
   if (!user) {
     setSyncStatus(cloud.enabled ? "로그인 필요" : "이 기기에 저장됨", false);
-    return;
+    return true;
   }
 
   cloud.docRef = cloud.doc(cloud.db, "users", user.uid, "financeData", CLOUD_DOC_ID);
   if (storageWritesBlocked) {
     setCloudSchemaBlock("local");
     updateAuthUi();
-    return;
+    return false;
   }
   await pullCloudData({ context: captureCloudContext() });
+  return generation === cloud.authGeneration;
+}
+
+async function signOutFromApp({ forgetScope = null } = {}) {
+  if (signOutOperation) return signOutOperation;
+  const operation = (async () => {
+    const scope = activeStorageKey;
+    lockAccountScope({ holdAuthChanges: true, message: "개인정보 보호를 위해 화면을 잠갔습니다. 로그아웃하고 있습니다." });
+    try {
+      const localSave = (async () => {
+        if (clearedAccountScope === scope) return true;
+        await drainLocalScopeTasks(scope);
+        if (scope !== activeStorageKey) return false;
+        const saved = persist({ allowLocked: true });
+        return saved && await flushHistoryPersistence();
+      })().catch(() => false);
+      if (cloud.user && cloud.auth && cloud.signOut) await cloud.signOut(cloud.auth);
+      if (forgetScope) {
+        if (!await localSave) throw new Error("기존 데이터를 확인하지 못했습니다. 데이터 백업 후 다시 시도하세요.");
+        await clearLocalAccountScope(forgetScope);
+      } else {
+        await localSave;
+      }
+      try { localStorage.removeItem(TRUSTED_DEVICE_KEY); } catch {}
+      if (els.trustedDevice) els.trustedDevice.checked = false;
+      accountAuthHold = false;
+      await completeCloudSignIn(null);
+      return true;
+    } catch {
+      // Keep private content locked on failure. Retry without resaving any cleared scope.
+      if (els.privacyLockMessage) els.privacyLockMessage.textContent = "로그아웃 또는 기기 데이터 삭제를 완료하지 못했습니다. 화면은 잠겨 있습니다. 다시 시도하세요.";
+      if (els.privacyLockRetryBtn) {
+        els.privacyLockRetryBtn.hidden = false;
+        els.privacyLockRetryBtn.onclick = () => { signOutFromApp({ forgetScope }); };
+      }
+      return false;
+    }
+  })();
+  signOutOperation = operation;
+  try { return await operation; }
+  finally { if (signOutOperation === operation) signOutOperation = null; }
+}
+
+function accountErasureRecovery(message, actions = []) {
+  if (els.privacyLockMessage) els.privacyLockMessage.textContent = message;
+  if (els.privacyLockRetryBtn) els.privacyLockRetryBtn.hidden = true;
+  if (!els.privacyLockActions) return;
+  els.privacyLockActions.replaceChildren();
+  for (const [label, action] of actions) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost-button";
+    button.textContent = label;
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try { await action(); }
+      catch { if (els.privacyLockMessage) els.privacyLockMessage.textContent = "요청을 완료하지 못했습니다. 본인 계정을 확인한 뒤 다시 시도하세요."; }
+      finally { if (button.isConnected) button.disabled = false; }
+    });
+    els.privacyLockActions.append(button);
+  }
+}
+
+async function finishErasedAccount({ uid, scope }) {
+  try { await clearLocalAccountScope(scope); }
+  catch { return { localCleared: false, signedOut: false }; }
+  // Never sign a different account out based on a previous account's consent.
+  const currentUid = cloud.auth?.currentUser?.uid || null;
+  if (currentUid && currentUid !== uid) return { localCleared: true, signedOut: false };
+  return { localCleared: true, signedOut: await signOutFromApp() };
+}
+
+function showErasureCompletion(context, result) {
+  if (result.localCleared && result.signedOut) {
+    showStatusNotice("서버의 계정 및 데이터 삭제와 현재 탭에서 관리하는 브라우저 사용자 데이터 정리를 확인했습니다. 다른 탭·기기, 다운로드 파일 및 외부 서비스에 직접 전달한 자료는 별도로 정리하세요.");
+    return;
+  }
+  const currentUid = cloud.auth?.currentUser?.uid || null;
+  const canRetry = !currentUid || currentUid === context.uid;
+  accountErasureRecovery(
+    result.localCleared
+      ? "서버 삭제와 기기 데이터 정리는 확인했지만 로그인 상태 정리를 완료하지 못했습니다. 다른 계정이 감지되었다면 페이지를 다시 여세요."
+      : "서버 삭제는 확인했지만 이 기기의 데이터를 모두 정리하지 못했습니다. 화면을 잠근 상태에서 기기 데이터 정리를 다시 시도하세요.",
+    canRetry ? [["기기 정리 다시 시도", async () => showErasureCompletion(context, await finishErasedAccount(context))]] : []
+  );
+}
+
+function showUnconfirmedErasure(context) {
+  const sameAccount = () => cloud.auth?.currentUser?.uid === context.uid;
+  accountErasureRecovery(
+    "서버의 계정 삭제 완료를 확인하지 못했습니다. 개인정보 보호를 위해 화면과 동기화를 잠갔습니다. 같은 계정으로 다시 인증해 삭제를 재시도하거나 기기 데이터를 보존한 채 로그아웃하세요.",
+    [
+      ["삭제 다시 인증 및 시도", async () => {
+        if (sameAccount()) await startAccountErasure(context);
+        else accountErasureRecovery("현재 인증 상태로는 서버 삭제 완료를 확인할 수 없습니다. 본인 계정을 다시 열어 삭제 상태를 확인하거나 비공개 운영 문의 절차를 이용하세요.");
+      }],
+      ["로그아웃 (기기 데이터 유지)", async () => {
+        const currentUid = cloud.auth?.currentUser?.uid || null;
+        if (!currentUid || currentUid === context.uid) await signOutFromApp();
+        else accountErasureRecovery("다른 계정이 감지되었습니다. 현재 페이지를 닫고 앱을 다시 여세요.");
+      }]
+    ]
+  );
+}
+
+async function startAccountErasure(retryContext = null) {
+  if (accountErasureInFlight || (accountScopeLocked && !retryContext)) return;
+  const user = cloud.auth?.currentUser;
+  const engine = window.AssetTrailAccountErasureEngine;
+  const context = retryContext || { uid: user?.uid, scope: activeStorageKey };
+  if (!engine?.runAccountErasure || !user || cloud.user?.uid !== context.uid || user.uid !== context.uid
+      || context.scope !== activeStorageKey || !cloud.deleteMyAccount || !cloud.reauthenticateWithPopup) {
+    if (els.accountErasureStatus) els.accountErasureStatus.textContent = "계정을 확인할 수 없거나 이 환경에서 삭제 기능을 사용할 수 없습니다.";
+    return;
+  }
+  const confirmed = Boolean(retryContext) || window.prompt(
+    "현재 로그인한 계정의 서버 금융정보, 원장, 기록, 앱 내부 백업 및 인증 계정을 영구 삭제합니다. 같은 브라우저의 다른 AssetTrail 탭을 먼저 닫으세요. 다른 기기와 다운로드 파일은 별도 정리가 필요합니다. 필요한 백업을 완료했다면 '계정 삭제'를 정확히 입력하세요.", ""
+  ) === "계정 삭제";
+  if (!confirmed) return;
+  const initialGeneration = cloud.authGeneration;
+  let lockedGeneration = null;
+  accountErasureInFlight = true;
+  if (els.deleteAccountBtn) els.deleteAccountBtn.disabled = true;
+  try {
+    const result = await engine.runAccountErasure({
+      uid: context.uid,
+      confirmed,
+      isCurrent: (uid, phase) => cloud.auth?.currentUser?.uid === uid && cloud.user?.uid === uid
+        && activeStorageKey === context.scope && cloud.authGeneration === (phase === "locked" ? lockedGeneration : initialGeneration),
+      reauthenticate: () => cloud.reauthenticateWithPopup(user, cloud.provider),
+      refreshToken: () => cloud.auth.currentUser.getIdToken(true),
+      lock: () => {
+        lockedGeneration = lockAccountScope({ holdAuthChanges: true, message: "계정 및 서버 데이터를 삭제하고 있습니다. 삭제 완료를 확인할 때까지 화면과 동기화가 잠겨 있습니다." });
+      },
+      erase: (payload) => cloud.deleteMyAccount(payload),
+      finish: () => finishErasedAccount(context)
+    });
+    if (result.status === "deleted") showErasureCompletion(context, result);
+    else if (result.locked || retryContext) showUnconfirmedErasure(context);
+    else if (els.accountErasureStatus) els.accountErasureStatus.textContent = "계정 삭제를 시작하지 못했습니다. 본인 인증 및 현재 계정을 확인한 뒤 다시 시도하세요.";
+  } finally {
+    accountErasureInFlight = false;
+    if (els.deleteAccountBtn && !accountScopeLocked) els.deleteAccountBtn.disabled = false;
+    updateIdlePrivacyTimer();
+  }
+}
+
+function stopIdlePrivacyTimer() {
+  if (idlePrivacyTimer !== null) window.clearTimeout(idlePrivacyTimer);
+  idlePrivacyTimer = null;
+  idlePrivacyUid = null;
+  idleLastActivityAt = 0;
+}
+
+function savedIdlePrivacyActivity(uid) {
+  try {
+    const raw = sessionStorage.getItem(`${IDLE_PRIVACY_KEY_PREFIX}${uid}`);
+    const value = Number(raw);
+    return raw && Number.isFinite(value) && value > 0 ? value : null;
+  } catch { return null; }
+}
+
+function saveIdlePrivacyActivity(uid, at = Date.now()) {
+  try { sessionStorage.setItem(`${IDLE_PRIVACY_KEY_PREFIX}${uid}`, String(at)); } catch {}
+}
+
+function clearIdlePrivacyMarker(uid) {
+  if (uid) try { sessionStorage.removeItem(`${IDLE_PRIVACY_KEY_PREFIX}${uid}`); } catch {}
+}
+
+function lockIdleAccount() {
+  const user = cloud.auth?.currentUser;
+  if (accountScopeLocked || accountErasureInFlight || !user || cloud.user?.uid !== user.uid) return;
+  const uid = user.uid;
+  const scope = activeStorageKey;
+  saveIdlePrivacyActivity(uid, Date.now() - IDLE_PRIVACY_LOCK_MS);
+  const generation = lockAccountScope({ holdAuthChanges: true, message: "15분 동안 사용하지 않아 금융정보 화면을 잠갔습니다." });
+  const stillCurrent = () => cloud.auth?.currentUser?.uid === uid && cloud.user?.uid === uid
+    && cloud.authGeneration === generation && activeStorageKey === scope;
+  const showActions = (message) => accountErasureRecovery(message, [
+    ["Google로 다시 인증", async () => {
+      try {
+        if (!stillCurrent() || !cloud.reauthenticateWithPopup) throw new Error("account-changed");
+        await cloud.reauthenticateWithPopup(user, cloud.provider);
+        if (!stillCurrent()) throw new Error("account-changed");
+        await cloud.auth.currentUser.getIdToken(true);
+        if (!stillCurrent()) throw new Error("account-changed");
+        saveIdlePrivacyActivity(uid);
+        accountAuthHold = false;
+        await completeCloudSignIn(cloud.auth.currentUser);
+      } catch {
+        if (accountScopeLocked) showActions("본인 인증을 확인하지 못했습니다. 화면은 잠겨 있습니다. 다시 인증하거나 로그아웃하세요.");
+      }
+    }],
+    ["로그아웃 (기기 데이터 유지)", async () => {
+      const currentUid = cloud.auth?.currentUser?.uid || null;
+      if (!currentUid || currentUid === uid) await signOutFromApp();
+      else accountErasureRecovery("다른 계정이 감지되었습니다. 앱을 다시 여세요.");
+    }]
+  ]);
+  showActions("15분 동안 사용하지 않아 금융정보 화면을 잠갔습니다. 다시 인증해야 내용을 볼 수 있습니다.");
+}
+
+function updateIdlePrivacyTimer(activity = false) {
+  const uid = cloud.user?.uid;
+  if (!uid || accountScopeLocked || accountErasureInFlight || cloud.auth?.currentUser?.uid !== uid
+      || !cloud.reauthenticateWithPopup) {
+    stopIdlePrivacyTimer();
+    return;
+  }
+  const now = Date.now();
+  if (idlePrivacyUid !== uid) {
+    idlePrivacyUid = uid;
+    idleLastActivityAt = savedIdlePrivacyActivity(uid) || now;
+    // Session storage survives page refresh, so refresh is not an idle unlock.
+    if (idleLastActivityAt > now) idleLastActivityAt = now - IDLE_PRIVACY_LOCK_MS;
+    saveIdlePrivacyActivity(uid, idleLastActivityAt);
+  }
+  if (idlePrivacyUid === uid && idleLastActivityAt && now - idleLastActivityAt >= IDLE_PRIVACY_LOCK_MS) {
+    lockIdleAccount();
+    return;
+  }
+  if (activity) {
+    if (idlePrivacyTimer !== null) window.clearTimeout(idlePrivacyTimer);
+    idlePrivacyTimer = null;
+    idlePrivacyUid = uid;
+    idleLastActivityAt = now;
+    saveIdlePrivacyActivity(uid, now);
+  }
+  if (idlePrivacyTimer === null) {
+    idlePrivacyTimer = window.setTimeout(() => {
+      idlePrivacyTimer = null;
+      updateIdlePrivacyTimer();
+    }, Math.max(1, IDLE_PRIVACY_LOCK_MS - (now - idleLastActivityAt)));
+  }
 }
 
 function captureCloudContext() {
@@ -2412,11 +2956,12 @@ function captureCloudContext() {
 }
 
 function cloudContextIsCurrent(context) {
-  return Boolean(context)
+  return !accountScopeLocked && Boolean(context)
     && context.generation === cloud.authGeneration
     && context.uid === (cloud.user?.uid || null)
     && context.docRef === cloud.docRef
-    && context.storageKey === activeStorageKey;
+    && context.storageKey === activeStorageKey
+    && guardDeviceScope();
 }
 
 function cloudEventRef(eventId, ledgerId = state.ledgerMeta?.activeLedgerId, userUid = cloud.user?.uid) {
@@ -2674,9 +3219,18 @@ function clearCloudSchemaBlock(source = null) {
 
 function updateAuthUi() {
   const signedIn = Boolean(cloud.user);
+  updateIdlePrivacyTimer();
+  if (els.deleteAccountBtn) {
+    els.deleteAccountBtn.hidden = !signedIn;
+    els.deleteAccountBtn.disabled = !cloud.deleteMyAccount || !cloud.reauthenticateWithPopup;
+  }
+  if (els.accountErasureStatus) els.accountErasureStatus.textContent = signedIn
+    ? (cloud.deleteMyAccount && cloud.reauthenticateWithPopup ? "계정 삭제 전 필요한 자료를 안전하게 백업하세요." : "이 환경에서는 계정 삭제 기능을 사용할 수 없습니다.")
+    : "계정 삭제는 로그인 및 본인 재인증 후 진행할 수 있습니다.";
   els.loginBtn.hidden = signedIn || !cloud.enabled;
   els.logoutBtn.hidden = !signedIn;
   els.cloudSyncBtn.hidden = !signedIn;
+  if (els.trustedDevice) els.trustedDevice.disabled = signedIn;
 
   if (!cloud.enabled) {
     setSyncStatus("이 기기에 저장됨");
@@ -2783,10 +3337,15 @@ function backupBeforeCloudConflictResolution() {
   return downloadStateFile(storageSafeState(), `assettrail-before-cloud-sync-${timestamp}.json`);
 }
 
-async function commitDownloadedStateLocally(cloudData, context) {
+function commitDownloadedStateLocally(cloudData, context) {
+  return trackLocalScopeTask(context?.storageKey, commitDownloadedStateLocallyForContext(cloudData, context));
+}
+
+async function commitDownloadedStateLocallyForContext(cloudData, context) {
   assertCloudContextCurrent(context);
   const candidate = migrateState(cloudData);
   const scope = context.storageKey;
+  const marker = activeDeviceErasureMarker;
   const previousState = storageSafeState();
   const previousStateFingerprint = dataFingerprint(previousState);
   const previousPrimaryRaw = localStorage.getItem(scope);
@@ -2826,13 +3385,14 @@ async function commitDownloadedStateLocally(cloudData, context) {
     rememberSavedHistory(historyFlatState(candidate));
     state.meta.lastSyncDirection = "download";
     const primaryRaw = JSON.stringify(localPrimarySafeState());
+    assertCloudContextCurrent(context);
     localStorage.setItem(scope, primaryRaw);
     if (localStorage.getItem(scope) !== primaryRaw) {
       throw new Error("클라우드 데이터의 로컬 포인터 저장 검증에 실패했습니다.");
     }
     render(false);
     const previousHistoryId = previousHistoryStorage.manifest?.historyId;
-    if (stagedBundle && adapter && previousHistoryId && previousHistoryId !== stagedBundle.manifest.historyId) {
+    if (deviceMarkerIsCurrent(scope, marker) && stagedBundle && adapter && previousHistoryId && previousHistoryId !== stagedBundle.manifest.historyId) {
       try {
         await adapter.deleteBundle(scope, previousHistoryId);
       } catch (error) {
@@ -2846,7 +3406,7 @@ async function commitDownloadedStateLocally(cloudData, context) {
       && cloudContextIsCurrent(context)
       ? historyStorage.manifest?.historyId
       : previousHistoryStorage.manifest?.historyId;
-    if (stageStarted && adapter && activeHistoryIdToRestore) {
+    if (deviceMarkerIsCurrent(scope, marker) && stageStarted && adapter && activeHistoryIdToRestore) {
       try {
         await adapter.setActiveHistoryId(scope, activeHistoryIdToRestore);
       } catch {}
@@ -2858,8 +3418,10 @@ async function commitDownloadedStateLocally(cloudData, context) {
     historyStorage = { ...previousHistoryStorage, blocked: true };
     if (stateReplaced) replaceState(previousState);
     try {
-      if (previousPrimaryRaw === null) localStorage.removeItem(scope);
-      else localStorage.setItem(scope, previousPrimaryRaw);
+      if (deviceMarkerIsCurrent(scope, marker)) {
+        if (previousPrimaryRaw === null) localStorage.removeItem(scope);
+        else localStorage.setItem(scope, previousPrimaryRaw);
+      }
     } catch {}
     protectedStorageRaw = previousPrimaryRaw;
     render(false);
@@ -3252,6 +3814,7 @@ async function writeCloudState({ expectedRemoteRevision = null, context = captur
       transaction.set(docRef, payload, { merge: false });
       return { payload, previousHistoryId, backupCreated: Boolean(backup) };
     });
+    assertCloudContextCurrent(context);
     if (isBulkGeneration) {
       state.ledgerMeta.activeLedgerId = writeLedgerId;
       cloud.knownEventIds = new Set(localEvents.map((event) => event.eventId));
@@ -3327,6 +3890,7 @@ async function writeCloudState({ expectedRemoteRevision = null, context = captur
     assertCloudContextCurrent(context);
   }
   await cloud.setDoc(docRef, payload, { merge: false });
+  assertCloudContextCurrent(context);
   pendingEvents.forEach((event) => cloud.knownEventIds.add(event.eventId));
   return payload;
 }
@@ -3432,7 +3996,7 @@ function cloudPushDelayMs() {
 }
 
 function scheduleCloudPush() {
-  if (!cloud.docRef || cloud.conflictPending || cloud.schemaBlocked || storageWritesBlocked || historyStorage.blocked) return;
+  if (accountScopeLocked || !cloud.docRef || cloud.conflictPending || cloud.schemaBlocked || storageWritesBlocked || historyStorage.blocked) return;
   cloudPushPending = true;
   updateAuthUi();
   if (cloudPushTimer !== null) window.clearTimeout(cloudPushTimer);
@@ -3443,6 +4007,7 @@ function scheduleCloudPush() {
 }
 
 async function flushCloudPush() {
+  if (accountScopeLocked) return;
   const context = captureCloudContext();
   if (cloudPushTimer !== null) {
     window.clearTimeout(cloudPushTimer);
@@ -3471,6 +4036,7 @@ async function flushCloudPush() {
     try {
       await activePush;
     } catch (error) {
+      if (!cloudContextIsCurrent(context)) return;
       console.error(error);
       if (error?.code === "assettrail/cloud-conflict") {
         cloud.conflictPending = true;
@@ -5867,6 +6433,7 @@ function downloadAnalysisStore(kind) {
 }
 
 function clearAnalysisStore(kind) {
+  if (!guardDeviceScope() || accountScopeLocked) return false;
   const label = kind === "external" ? "외부 기업 실적" : "ETF 구성";
   if (!confirm(`${label} 데이터를 이 브라우저의 현재 사용자 영역에서 비울까요? 먼저 백업했는지 확인하세요.`)) return false;
   const key = kind === "external" ? externalDataStorageKey() : etfCatalogStorageKey();
@@ -5876,6 +6443,7 @@ function clearAnalysisStore(kind) {
   }
   if (kind === "external") externalDataReadToken += 1;
   else etfCatalogReadToken += 1;
+  if (!guardDeviceScope()) return false;
   localStorage.removeItem(key);
   analysisStorageIssues[kind] = null;
   analysisStorageRevisions[kind] = null;
@@ -6113,7 +6681,13 @@ function buildAiReviewInput(generatedAt = new Date().toISOString()) {
       ? "MISSING_SNAPSHOT_ACCOUNT_NAMES"
       : snapshot ? "MISSING_LEGACY_SNAPSHOT_VALUATION" : "UNAVAILABLE";
   const total = Number(snapshot?.total || 0);
-  const positions = aiReviewSnapshotPositions(snapshot, total);
+  const aliases = new Map();
+  const positions = aiReviewSnapshotPositions(snapshot, total).map((position) => {
+    if (!position.accountName) return position;
+    const key = JSON.stringify([position.accountClass, position.accountName]);
+    if (!aliases.has(key)) aliases.set(key, `계좌 ${aliases.size + 1}`);
+    return { ...position, accountName: aliases.get(key) };
+  });
   const marketPositions = positions.filter((position) => isMarketType(position.assetType));
   const priceDates = marketPositions.map((position) => position.priceAsOf).filter(Boolean).sort();
   const missingPriceCount = marketPositions.filter((position) => position.quality === "UNAVAILABLE").length;
@@ -6132,7 +6706,7 @@ function buildAiReviewInput(generatedAt = new Date().toISOString()) {
   return {
     generatedAt,
     asOfDate: snapshotDate,
-    snapshotId: snapshot?.id || null,
+    snapshotId: snapshot ? "export-snapshot" : null,
     snapshotCreatedAt: snapshot?.createdAt || null,
     valuationStatus,
     dataQuality: {
@@ -6169,8 +6743,8 @@ function aiReviewMarkdown(reviewPackage) {
   return [
     "# AssetTrail AI 월간 점검 패키지",
     "",
-    "이 파일에는 고정 분석 지침과 가장 최근 저장한 조회 기록 기준 계좌명·수량·가격·환율·원화 평가액이 함께 들어 있습니다.",
-    "계좌명에 계좌번호·이메일 등 개인정보를 입력했다면 외부 AI에 첨부하기 전에 AssetTrail에서 수정하고 조회 기록을 다시 저장하세요.",
+    "이 파일에는 고정 분석 지침과 가장 최근 저장한 조회 기록 기준 계좌 가명·수량·가격·환율·원화 평가액이 함께 들어 있습니다.",
+    "실제 계좌명과 내부 기록 ID는 제외했지만 금액·수량은 민감한 금융정보입니다. 외부 AI의 처리·보존 정책을 검토하고 필요한 경우에만 첨부하세요.",
     "외부 AI에 업로드한 뒤 ‘첨부 파일 기준으로 점검해줘’라고 요청하세요.",
     "",
     "```json",
@@ -6181,6 +6755,8 @@ function aiReviewMarkdown(reviewPackage) {
 }
 
 function exportAiReviewPackage() {
+  if (accountScopeLocked) return false;
+  const context = captureCloudContext();
   if (!latestAiReviewSnapshot()) {
     if (els.aiCheckPackageStatus) {
       els.aiCheckPackageStatus.textContent = "AI 점검에 사용할 최신 조회 기록을 먼저 저장하세요.";
@@ -6196,6 +6772,15 @@ function exportAiReviewPackage() {
     const reviewPackage = engine.buildReviewPackage(buildAiReviewInput());
     const validation = engine.validateReviewPackage(reviewPackage);
     if (!validation?.ok) throw new Error("생성된 점검 파일 검증에 실패했습니다.");
+    const disclosure = [
+      "AI 점검 파일에 포함될 항목을 확인하세요.",
+      `조회 기록 기준일: ${reviewPackage.asOfDate || "미확인"}, 포지션 ${reviewPackage.portfolio.positions.length}개`,
+      "종목·수량·종가·환율·원화 평가액·계좌 분류·계좌 가명·성과·목표 비율",
+      "실제 계좌명, 사용자 UID·이메일, 내부 기록 ID, 거래 원문 및 자유 메모는 제외합니다.",
+      "파일은 평문이며 가명화로 익명이 보장되지는 않습니다. 외부 AI에 전달하면 해당 서비스의 처리·보존 정책이 적용됩니다. 앱이 자동 전송하는 것은 아닙니다.",
+      "파일을 만들까요?"
+    ].join("\n\n");
+    if (!confirm(disclosure) || !cloudContextIsCurrent(context)) return false;
     const exported = downloadTextFile(
       aiReviewMarkdown(reviewPackage),
       `assettrail-ai-review-${reviewPackage.asOfDate || localDateInputValue()}.md`,
@@ -6204,7 +6789,7 @@ function exportAiReviewPackage() {
     if (!exported) throw new Error("점검 파일 다운로드를 시작하지 못했습니다.");
     if (els.aiCheckPackageStatus) {
       els.aiCheckPackageStatus.textContent = reviewPackage.valuationStatus === "SNAPSHOT_VALUATION_AVAILABLE"
-        ? `점검 파일을 만들었습니다. 입력한 계좌명이 포함되며 자동 전송하지 않았습니다. 품질 이슈 ${reviewPackage.dataQuality.issues.length}개를 함께 표시했습니다.`
+        ? `점검 파일을 만들었습니다. 계좌 가명을 사용하며 금융정보를 자동 전송하지 않았습니다. 품질 이슈 ${reviewPackage.dataQuality.issues.length}개를 함께 표시했습니다.`
         : reviewPackage.valuationStatus === "MISSING_SNAPSHOT_ACCOUNT_NAMES"
           ? "점검 파일은 만들었지만 이전 조회 기록에는 저장 당시 계좌명이 없습니다. 계좌별 진단이 필요하면 조회 기록을 다시 저장한 뒤 새 점검 파일을 만드세요."
           : "점검 파일은 만들었지만 최신 조회 기록에 종목별 평가 근거가 없습니다. 조회 기록을 다시 저장한 뒤 새 점검 파일을 만드세요.";
@@ -6554,15 +7139,16 @@ function renderView(view) {
   dirtyViews.delete(view);
 }
 
-function renderAllViews() {
+function renderAllViews({ allowLocked = false } = {}) {
   renderFxValuationNotice();
   markAllViewsDirty();
   APP_VIEWS.forEach((view) => renderView(view));
   setActiveView(uiState.activeView, { scroll: false });
-  persist();
+  persist({ allowLocked });
 }
 
 function render(syncCloud = true) {
+  if (accountScopeLocked) return false;
   renderFxValuationNotice();
   markAllViewsDirty();
   renderView(uiState.activeView);
@@ -10300,6 +10886,39 @@ function aiPromptForJournal(entry) {
   ].join("\n");
 }
 
+function closeJournalAiPreview() {
+  journalAiPreviewContext = null;
+  if (els.aiJournalPreviewText) els.aiJournalPreviewText.value = "";
+  const dialog = els.aiJournalPreviewDialog;
+  if (dialog?.open) {
+    if (typeof dialog.close === "function") dialog.close();
+    else dialog.removeAttribute("open");
+  }
+}
+
+function openJournalAiPreview(entry) {
+  if (accountScopeLocked || !els.aiJournalPreviewDialog || !els.aiJournalPreviewText) return;
+  closeJournalAiPreview();
+  journalAiPreviewContext = captureAccountScope();
+  els.aiJournalPreviewText.value = aiPromptForJournal(entry);
+  if (typeof els.aiJournalPreviewDialog.showModal === "function") els.aiJournalPreviewDialog.showModal();
+  else els.aiJournalPreviewDialog.setAttribute("open", "");
+}
+
+async function copyJournalAiPreview() {
+  const context = journalAiPreviewContext;
+  if (!context || !accountScopeIsCurrent(context)) { closeJournalAiPreview(); return; }
+  const prompt = els.aiJournalPreviewText?.value || "";
+  if (!prompt.trim()) return;
+  closeJournalAiPreview();
+  try {
+    await navigator.clipboard.writeText(prompt);
+    if (accountScopeIsCurrent(context)) showStatusNotice("AI 질문을 클립보드에 복사했습니다. 자동 전송하지 않았습니다.");
+  } catch {
+    if (accountScopeIsCurrent(context)) window.prompt("확인한 AI 질문을 직접 복사하세요.", prompt);
+  }
+}
+
 function openRealizedTradeFromJournal(entry) {
   const trade = realizedTradeForJournal(entry);
   if (!trade) return;
@@ -12270,6 +12889,10 @@ els.saveButlerImportBtn?.addEventListener("click", () => {
 
 window.addEventListener("storage", (event) => {
   if (event.storageArea !== localStorage) return;
+  if (event.key === deviceErasureMarkerKey(activeStorageKey) || event.key === null) {
+    if (!guardDeviceScope()) return;
+  }
+  if (!guardDeviceScope() || accountScopeLocked) return;
   if (event.key === externalDataStorageKey()) {
     externalDataReadToken += 1;
     externalDataStore = loadExternalDataStore();
@@ -12301,17 +12924,20 @@ els.importExternalDataBtn?.addEventListener("click", () => {
 
 els.externalDataBackupInput?.addEventListener("change", async (event) => {
   const [file] = event.target.files || [];
-  if (!file) return;
+  if (!file || accountScopeLocked) return;
+  const context = captureAccountScope();
   updateLegacyBackupStatus("external", "외부 데이터 백업을 로컬에서 검증하고 있습니다.");
   try {
     const imported = await importExternalDataBackupFile(file);
+    if (!accountScopeIsCurrent(context)) return;
     if (imported) {
       updateLegacyBackupStatus("external", "기존 외부 데이터를 백업하고 검증된 백업 파일로 교체했습니다.");
     }
   } catch (error) {
+    if (!accountScopeIsCurrent(context)) return;
     updateLegacyBackupStatus("external", error.message || "외부 데이터 백업을 가져오지 못했습니다.");
   } finally {
-    event.target.value = "";
+    if (accountScopeIsCurrent(context)) event.target.value = "";
   }
 });
 
@@ -12360,15 +12986,18 @@ els.importEtfCatalogBtn?.addEventListener("click", () => {
 
 els.etfCatalogInput?.addEventListener("change", async (event) => {
   const [file] = event.target.files || [];
-  if (!file) return;
+  if (!file || accountScopeLocked) return;
+  const context = captureAccountScope();
   updateLegacyBackupStatus("etf", "ETF 구성 파일을 로컬에서 검증하고 있습니다.");
   try {
     await importEtfCatalogFile(file);
+    if (!accountScopeIsCurrent(context)) return;
     updateLegacyBackupStatus("etf", "검증된 ETF 구성 데이터만 현재 사용자 브라우저에 저장했습니다.");
   } catch (error) {
+    if (!accountScopeIsCurrent(context)) return;
     updateLegacyBackupStatus("etf", error.message || "ETF 구성 파일을 읽지 못했습니다.");
   } finally {
-    event.target.value = "";
+    if (accountScopeIsCurrent(context)) event.target.value = "";
   }
 });
 
@@ -13309,17 +13938,17 @@ els.journalList?.addEventListener("click", async (event) => {
   }
 
   if (button.dataset.journalAction === "copy-ai") {
-    const prompt = aiPromptForJournal(entry);
-    try {
-      await navigator.clipboard.writeText(prompt);
-      button.textContent = "복사 완료";
-      setTimeout(() => {
-        button.textContent = "AI 질문 복사";
-      }, 1400);
-    } catch {
-      window.prompt("AI에게 붙여넣을 질문입니다.", prompt);
-    }
+    openJournalAiPreview(entry);
   }
+});
+
+els.aiJournalPreviewCancel?.addEventListener("click", closeJournalAiPreview);
+els.aiJournalPreviewCopy?.addEventListener("click", copyJournalAiPreview);
+els.aiJournalPreviewDialog?.addEventListener("cancel", (event) => { event.preventDefault(); closeJournalAiPreview(); });
+els.aiJournalPreviewDialog?.addEventListener("close", () => {
+  if (els.aiJournalPreviewDialog?.open) return;
+  journalAiPreviewContext = null;
+  if (els.aiJournalPreviewText) els.aiJournalPreviewText.value = "";
 });
 
 els.realizedRows?.addEventListener("click", (event) => {
@@ -13377,10 +14006,12 @@ els.loginBtn.addEventListener("click", async () => {
     return;
   }
   try {
+    await applyLoginPersistence();
     setSyncStatus("로그인 여는 중");
     if (cloud.signInWithPopup) {
       const result = await cloud.signInWithPopup(cloud.auth, cloud.provider);
       if (result?.user) {
+        saveIdlePrivacyActivity(result.user.uid);
         await completeCloudSignIn(result.user);
       } else {
         setSyncStatus("로그인 확인중", true);
@@ -13400,19 +14031,45 @@ els.loginBtn.addEventListener("click", async () => {
   }
 });
 
-els.logoutBtn.addEventListener("click", async () => {
-  if (!cloud.enabled) return;
-  await flushCloudPush();
-  await cloud.signOut(cloud.auth);
-  await completeCloudSignIn(null);
+els.logoutBtn.addEventListener("click", () => {
+  if (cloud.enabled) signOutFromApp();
+});
+
+els.deleteAccountBtn?.addEventListener("click", () => { startAccountErasure(); });
+document.addEventListener("pointerdown", () => updateIdlePrivacyTimer(true), { capture: true, passive: true });
+document.addEventListener("keydown", () => updateIdlePrivacyTimer(true), { capture: true });
+document.addEventListener("visibilitychange", () => updateIdlePrivacyTimer());
+
+els.trustedDevice?.addEventListener("change", () => {
+  if (cloud.user || accountScopeLocked) return;
+  try {
+    if (els.trustedDevice.checked) localStorage.setItem(TRUSTED_DEVICE_KEY, "true");
+    else localStorage.removeItem(TRUSTED_DEVICE_KEY);
+  } catch {
+    els.trustedDevice.checked = false;
+    alert("이 기기의 로그인 설정을 저장할 수 없습니다. 세션 로그인만 사용합니다.");
+  }
+});
+
+els.forgetLocalAccountBtn?.addEventListener("click", () => {
+  if (accountScopeLocked) return;
+  const scope = activeStorageKey;
+  if (storageWritesBlocked || historyStorage.blocked) {
+    alert("데이터를 안전하게 읽지 못했습니다. 복구용 백업을 확보한 뒤 이 기기의 브라우저 사이트 데이터를 관리하세요.");
+    return;
+  }
+  if (!confirm("다른 탭의 AssetTrail을 닫고 진행하세요. 현재 사용자(로그아웃 상태라면 게스트)의 이 기기 데이터와 장기 기록, 마이그레이션·확장 데이터 사본이 삭제됩니다. 클라우드에는 영향을 주지 않으며 로그아웃합니다. 아직 동기화되지 않은 정보와 로컬 전용 확장 데이터가 손실될 수 있으므로 필요한 백업을 안전하게 보관했는지 확인하세요. 이 기기 데이터를 지울까요?")) return;
+  signOutFromApp({ forgetScope: scope });
 });
 
 els.cloudSyncBtn.addEventListener("click", async () => {
-  if (!cloud.docRef) return;
+  if (!cloud.docRef || accountScopeLocked) return;
+  const context = captureCloudContext();
   try {
     await flushCloudPush();
-    const completed = await pullCloudData();
-    if (completed) setSyncStatus("동기화 완료", true);
+    if (!cloudContextIsCurrent(context)) return;
+    const completed = await pullCloudData({ context });
+    if (completed && cloudContextIsCurrent(context)) setSyncStatus("동기화 완료", true);
   } catch (error) {
     console.error(error);
     setSyncStatus("동기화 실패");
@@ -13507,8 +14164,10 @@ els.ledgerFilterToggle?.addEventListener("click", () => {
 });
 
 async function requestPriceRefreshFromApp({ createPerformanceObservation = true } = {}) {
+  const context = captureAccountScope();
   const previousGeneratedAt = priceBook.generatedAt;
   const loaded = await initPrices({ createPerformanceObservation: false });
+  if (!accountScopeIsCurrent(context)) return { ok: false, reason: "account-changed" };
   if (!loaded) return { ok: false, reason: "price-load-failed" };
 
   const validUntil = Date.parse(priceBook.finalCloseCertificate?.validUntil || "");
@@ -13535,14 +14194,18 @@ async function requestPriceRefreshFromApp({ createPerformanceObservation = true 
   setPriceStatus("가격 최신화 요청 중");
   try {
     const result = await cloud.requestPriceRefresh({ baselineGeneratedAt: previousGeneratedAt || null });
+    if (!accountScopeIsCurrent(context)) return { ok: false, reason: "account-changed" };
     const baseline = previousGeneratedAt || "";
     const deadline = Date.now() + 10 * 60 * 1000;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 15000));
+      if (!accountScopeIsCurrent(context)) return { ok: false, reason: "account-changed" };
       setPriceStatus("가격 생성 중");
       await initPrices({ createPerformanceObservation: false });
+      if (!accountScopeIsCurrent(context)) return { ok: false, reason: "account-changed" };
       if (priceBook.generatedAt && priceBook.generatedAt !== baseline) {
         const refreshed = await initPrices({ createPerformanceObservation });
+        if (!accountScopeIsCurrent(context)) return { ok: false, reason: "account-changed" };
         if (!refreshed) return { ok: false, reason: "price-load-failed" };
         setPriceStatus(delayedMarketSummary() || (isFxDelayed() ? "주식 갱신 · 환율 지연" : "가격 최신화 완료"), !delayedMarketSummary() && !isFxDelayed());
         return { ok: true };
@@ -13551,6 +14214,7 @@ async function requestPriceRefreshFromApp({ createPerformanceObservation = true 
     setPriceStatus(result?.data?.runUrl ? "가격 생성 지연 · GitHub Actions 확인" : "가격 최신화 시간 초과");
     return { ok: false, reason: "timeout", runUrl: result?.data?.runUrl || null };
   } catch (error) {
+    if (!accountScopeIsCurrent(context)) return { ok: false, reason: "account-changed" };
     console.error(error);
     setPriceStatus(error?.code === "functions/unauthenticated" ? "로그인 후 가격 최신화 가능" : "가격 최신화 실패");
     return {
@@ -13627,7 +14291,9 @@ function setSnapshotSaveBusy(busy) {
 }
 
 async function saveAssetSnapshot({ monthlyReview = false } = {}) {
-  if (snapshotSaveInFlight) return false;
+  if (accountScopeLocked || snapshotSaveInFlight) return false;
+  const operationContext = captureAccountScope();
+  snapshotSaveContext = operationContext;
   snapshotSaveInFlight = true;
   setSnapshotSaveBusy(true);
 
@@ -13665,7 +14331,8 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       economicStateFingerprint: snapshotSaveEconomicStateFingerprint(),
       storageKey: activeStorageKey
     };
-    const sameAccount = () => saveContext.storageKey === activeStorageKey
+    const sameAccount = () => accountScopeIsCurrent(operationContext)
+      && saveContext.storageKey === activeStorageKey
       && saveContext.authGeneration === cloud.authGeneration;
     const sameEconomicState = () => saveContext.economicStateFingerprint === snapshotSaveEconomicStateFingerprint();
     if (heldMarketAssets().length) {
@@ -13692,6 +14359,7 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
     if (!readiness.ok
         && snapshotCertificateIssue().includes("인증이 만료되었습니다")) {
       const refreshResult = await requestPriceRefreshFromApp({ createPerformanceObservation: false });
+      if (!sameAccount()) return false;
       if (!refreshResult.ok) {
         const message = refreshResult.reason === "authentication-required"
           ? "최신 확정 종가 인증이 만료되어 조회 기록을 저장하지 않았습니다. 로그인한 상태에서 설정의 가격표 > 가격 최신화를 실행한 뒤 다시 저장하세요."
@@ -13724,6 +14392,10 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
     const sameRestoreState = () => !historyStorage.blocked && sameAccount()
       && today === seoulSnapshotDate() && sameEconomicState();
     const restored = monthlyReview ? null : await restoreMissingSnapshots(today, sameRestoreState);
+    if (!sameAccount()) {
+      alert("과거 종가를 확인하는 동안 계정·자산·기록 또는 날짜가 바뀌었습니다. 다시 저장하세요.");
+      return false;
+    }
     if (restored && !sameRestoreState()) {
       alert("과거 종가를 확인하는 동안 계정·자산·기록 또는 날짜가 바뀌었습니다. 다시 저장하세요.");
       return false;
@@ -13783,7 +14455,9 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       source: monthlyReview ? "MONTHLY_REVIEW" : "USER_SNAPSHOT",
       snapshotId: snapshot.id
     });
-    if (!persist() || !await flushHistoryPersistence()) {
+    const historySaved = persist() && await flushHistoryPersistence();
+    if (!sameAccount()) return false;
+    if (!historySaved) {
       restoreSavedHistoryState();
       render(false);
       alert("장기 기록을 저장하지 못해 이번 변경을 화면에서도 되돌렸습니다. IndexedDB 권한·저장 공간을 확인하거나 이전 전체 JSON 백업을 사용하세요.");
@@ -13798,10 +14472,12 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
           restored?.snapshots.length ? `빠진 ${restored.snapshots.length}일을 과거 종가로 복원했습니다.` : "",
           restored?.skipped ? `복원 대기 ${restored.skipped}일은 다음 저장 때 다시 확인합니다.${restored.needsLogin ? " 시장 종가는 로그인 후 조회할 수 있습니다." : ""}` : ""
         ].filter(Boolean).join(" ");
-    showUndoNotice(successMessage, async () => {
+    showUndoNotice(successMessage, async (context) => {
       state.snapshots = previousSnapshots;
       state.performanceObservations = previousPerformanceObservations;
-      if (!persist() || !await flushHistoryPersistence()) {
+      const saved = persist() && await flushHistoryPersistence();
+      if (!accountScopeIsCurrent(context)) return false;
+      if (!saved) {
         restoreSavedHistoryState();
         render(false);
         alert("되돌린 기록을 저장하지 못해 직전 상태를 유지했습니다.");
@@ -13812,8 +14488,11 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
     });
     return true;
   } finally {
-    snapshotSaveInFlight = false;
-    setSnapshotSaveBusy(false);
+    if (snapshotSaveContext === operationContext) {
+      snapshotSaveContext = null;
+      snapshotSaveInFlight = false;
+      setSnapshotSaveBusy(false);
+    }
   }
 }
 
@@ -13822,6 +14501,8 @@ els.snapshotBtn?.addEventListener("click", () => {
 });
 
 els.historyRows?.addEventListener("click", async (event) => {
+  if (accountScopeLocked) return;
+  const context = captureAccountScope();
   const button = event.target.closest("button[data-history-delete]");
   if (!button) return;
   const snapshot = state.snapshots.find((item) => item.id === button.dataset.historyDelete);
@@ -13829,16 +14510,20 @@ els.historyRows?.addEventListener("click", async (event) => {
   if (!confirm(`${historySnapshotLabel(snapshot)} 조회 기록을 삭제할까요?\n총자산 ${money(snapshot.total)} 기록만 삭제되고 자산 원장은 유지됩니다.`)) return;
   const before = [...state.snapshots];
   state.snapshots = state.snapshots.filter((item) => item.id !== snapshot.id);
-  if (!persist() || !await flushHistoryPersistence()) {
+  const saved = persist() && await flushHistoryPersistence();
+  if (!accountScopeIsCurrent(context)) return;
+  if (!saved) {
     restoreSavedHistoryState();
     render(false);
     alert("조회 기록을 삭제하지 못해 기존 기록을 유지했습니다.");
     return;
   }
   render();
-  showUndoNotice("조회 기록을 삭제했습니다.", async () => {
+  showUndoNotice("조회 기록을 삭제했습니다.", async (undoContext) => {
     state.snapshots = before;
-    if (!persist() || !await flushHistoryPersistence()) {
+    const saved = persist() && await flushHistoryPersistence();
+    if (!accountScopeIsCurrent(undoContext)) return false;
+    if (!saved) {
       restoreSavedHistoryState();
       render(false);
       alert("삭제 취소를 저장하지 못해 삭제된 상태를 유지했습니다.");
@@ -13850,20 +14535,25 @@ els.historyRows?.addEventListener("click", async (event) => {
 });
 
 els.clearHistoryBtn?.addEventListener("click", async () => {
-  if (!state.snapshots.length) return;
+  if (accountScopeLocked || !state.snapshots.length) return;
+  const context = captureAccountScope();
   const before = [...state.snapshots];
   if (confirm(`조회 히스토리 ${state.snapshots.length}개를 모두 삭제할까요?\n\n삭제되는 것: 조회 시각별 총자산 기록\n유지되는 것: 자산 원장, 은퇴 설정, 가격표\n\n삭제 직후에는 되돌리기 버튼으로 복구할 수 있습니다.`)) {
     state.snapshots = [];
-    if (!persist() || !await flushHistoryPersistence()) {
+    const saved = persist() && await flushHistoryPersistence();
+    if (!accountScopeIsCurrent(context)) return;
+    if (!saved) {
       restoreSavedHistoryState();
       render(false);
       alert("조회 히스토리를 비우지 못해 기존 기록을 유지했습니다.");
       return;
     }
     render();
-    showUndoNotice("조회 히스토리를 비웠습니다.", async () => {
+    showUndoNotice("조회 히스토리를 비웠습니다.", async (undoContext) => {
       state.snapshots = before;
-      if (!persist() || !await flushHistoryPersistence()) {
+      const saved = persist() && await flushHistoryPersistence();
+      if (!accountScopeIsCurrent(undoContext)) return false;
+      if (!saved) {
         restoreSavedHistoryState();
         render(false);
         alert("비우기 취소를 저장하지 못해 비운 상태를 유지했습니다.");
@@ -14358,13 +15048,16 @@ function renderBrokerCsvPreview() {
 }
 
 async function readBrokerCsvFile(file, readToken = ++brokerCsvReadToken) {
+  const context = captureAccountScope();
+  if (!accountScopeIsCurrent(context)) return false;
   const engine = brokerCsvEngine();
   if (!engine) throw new Error("CSV 가져오기 엔진을 불러오지 못했습니다.");
   if (file.size > engine.MAX_FILE_BYTES) throw Object.assign(new Error("FILE_TOO_LARGE"), { code: "FILE_TOO_LARGE" });
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (readToken !== brokerCsvReadToken) return false;
+  if (readToken !== brokerCsvReadToken || !accountScopeIsCurrent(context)) return false;
   const decoded = engine.decodeCsv(bytes);
   brokerCsvPreview = {
+    context,
     text: decoded.text,
     byteLength: bytes.byteLength,
     encoding: decoded.encoding,
@@ -14376,6 +15069,7 @@ async function readBrokerCsvFile(file, readToken = ++brokerCsvReadToken) {
 }
 
 function applyBrokerCsvPreview() {
+  if (!accountScopeIsCurrent(brokerCsvPreview?.context)) return;
   prepareBrokerCsvPreview();
   const preview = brokerCsvPreview;
   const applicability = brokerCsvApplicability(preview);
@@ -15131,11 +15825,14 @@ els.exportAiCheckPackageBtn?.addEventListener("click", exportAiReviewPackage);
 
 els.importInput.addEventListener("change", async (event) => {
   const [file] = event.target.files;
-  if (!file) return;
+  if (!file || accountScopeLocked) return;
+  const context = captureAccountScope();
 
   try {
     assertImportFileSize(file);
-    const imported = JSON.parse(await file.text());
+    const raw = await file.text();
+    if (!accountScopeIsCurrent(context)) return;
+    const imported = JSON.parse(raw);
     const candidate = validateImportPayload(imported);
     const summary = [
       `자산 ${candidate.assets.length}개`,
@@ -15158,6 +15855,7 @@ els.importInput.addEventListener("change", async (event) => {
     const importStorageKey = activeStorageKey;
     const previousPrimaryRaw = localStorage.getItem(importStorageKey);
     const restorePreviousPrimaryRaw = () => {
+      if (!accountScopeIsCurrent(context)) return;
       if (localStorage.getItem(importStorageKey) === previousPrimaryRaw) return;
       if (previousPrimaryRaw === null) localStorage.removeItem(importStorageKey);
       else localStorage.setItem(importStorageKey, previousPrimaryRaw);
@@ -15196,14 +15894,7 @@ els.importInput.addEventListener("change", async (event) => {
     applyPricesToAssets();
     const primaryPersisted = render(false);
     const historyPersisted = primaryPersisted ? await flushHistoryPersistence() : false;
-    if (activeStorageKey !== importStorageKey) {
-      try {
-        restorePreviousPrimaryRaw();
-      } catch (restoreError) {
-        console.error(restoreError);
-      }
-      throw new Error("가져오는 동안 사용자 데이터 영역이 바뀌어 작업을 취소했습니다. 가져오기 전 자동 백업 파일은 그대로 보관됩니다.");
-    }
+    if (!accountScopeIsCurrent(context)) return;
     if (!primaryPersisted || !historyPersisted) {
       storageWritesBlocked = previousStorageWritesBlocked;
       protectedStorageRaw = previousProtectedStorageRaw;
@@ -15227,16 +15918,18 @@ els.importInput.addEventListener("change", async (event) => {
       if (recoveredBlockedLocalData) await pullCloudData();
       else scheduleCloudPush();
     }
+    if (!accountScopeIsCurrent(context)) return;
     if (els.appNotice) {
       els.appNotice.hidden = false;
       els.appNotice.setAttribute("role", "status");
       els.appNotice.textContent = "현재 데이터를 자동 백업하고 새 데이터를 가져왔습니다.";
     }
   } catch (error) {
+    if (!accountScopeIsCurrent(context)) return;
     console.error(error);
     alert(error instanceof SyntaxError ? "가져올 수 없는 JSON 파일입니다." : error.message || "가져오기 파일을 확인하세요.");
   } finally {
-    event.target.value = "";
+    if (accountScopeIsCurrent(context)) event.target.value = "";
   }
 });
 
@@ -15260,7 +15953,9 @@ window.addEventListener("resize", () => {
 });
 
 async function bootstrapAssetTrail() {
+  if (!guardDeviceScope()) return;
   await initializeLocalHistoryStorage(initialStateLoad, activeStorageKey);
+  if (!guardDeviceScope()) return;
   hydrateRetirementInputs();
   hydratePortfolioTargetInputs();
   hydrateActionSupportInputs();
