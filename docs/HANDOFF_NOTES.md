@@ -1,5 +1,13 @@
 # 핸드오프 노트 - 월간 자산 점검 제품 이어가기
 
+## 2026-12-08 독립 외부 공개 준비
+
+- 기존 개인용 Pages/Firebase는 건드리지 않고 외부 서비스용 별도 프로젝트·전용 HTTPS 출처 준비 및 초대 시험 운영을 선택했다. 운영 증거 없이는 공개용 산출물을 만들지 않는 게이트를 추가했다.
+- 실제 공개 시장 자료 생성(12/8 16:57 KST, 국내 4,329, 미국 24/24, 환율·품질 통과), Node 22 전체 테스트, 독립 Hosting HTTP 보안 헤더, 실제 Web SDK로 로컬 Auth/Firestore/Functions에 합성 계정 저장·복구·삭제·격리를 검증했다.
+- Firebase SDK 12.19.0 자체 호스팅·해시 검사, 외부 App Check 셋업 및 서버 확인, 서버 초대 정책, 워크플로 YAML 오류 수정과 필수 테스트를 추가했다.
+- 실제 운영 Firebase 관리자 연결, Google OAuth/App Check, 보존·백업·비용·지원 연락처·HTTPS 구성 검증은 남아 있다. 세부 순서: [PUBLIC_RELEASE_PLAN.md](PUBLIC_RELEASE_PLAN.md), 기록: `docs/sessions/2026-12-08-independent-public-release.md`.
+
+
 ## 2026-12-08 외부 사용자 공개 P0 보안 보완
 
 - 감사 `main` 2e8655f 기반 별도 `dev-security-p0` 브랜치. 계정 전환 시 화면·UI·동기화 작업을 잠그고 인증 범위를 확인한다. 세션 로그인 기본값, 신뢰 기기 선택, 사용하지 않는 15분 이후 재인증 잠금, 명시적인 기기 데이터 정리를 추가했다.

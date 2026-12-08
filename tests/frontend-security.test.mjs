@@ -42,7 +42,7 @@ function inspectPage(filename) {
 }
 
 const main = inspectPage("index.html");
-main.expect("script-src", ["'self'", "https://www.gstatic.com/firebasejs/10.12.5/", "https://apis.google.com"]);
+main.expect("script-src", ["'self'", "https://apis.google.com"]);
 main.expect("script-src-attr", ["'none'"]);
 // Current charts render numeric style attributes. Restrict this exception to
 // style attributes rather than permitting inline scripts or style elements.
@@ -64,12 +64,12 @@ for (const script of main.document.scripts) {
   assert.doesNotMatch(script.getAttribute("src"), /^(?:[a-z]+:|\/\/)/i, "main page scripts must be same-origin");
   assert.equal(script.textContent.trim(), "");
 }
-const sdkImports = [...read("app.js").matchAll(/import\("(https:\/\/www\.gstatic\.com\/firebasejs\/[^"]+)"\)/g)]
+const app = read("app.js");
+assert.doesNotMatch(app, /\bimport\(["']https?:\/\//, "runtime SDK modules must not be imported from a remote CDN");
+const sdkImports = [...app.matchAll(/import\("(\.\/assets\/firebase-v12\.19\.0\/firebase-[^"]+\.js)"\)/g)]
   .map((match) => match[1]);
-assert.equal(sdkImports.length, 4);
-for (const url of sdkImports) {
-  assert.ok(url.startsWith("https://www.gstatic.com/firebasejs/10.12.5/"), "Firebase SDK version must match the CSP");
-}
+assert.deepEqual(sdkImports.sort(), ["app", "auth", "firestore", "functions", "app-check"]
+  .map((name) => `./assets/firebase-v12.19.0/firebase-${name}.js`).sort());
 
 const privacy = inspectPage("privacy.html");
 privacy.expect("script-src", ["'none'"]);

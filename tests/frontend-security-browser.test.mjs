@@ -1,5 +1,5 @@
-// Offline smoke test for the actual meta CSP and pinned font. All external
-// requests are either synthetic Firebase SDK modules or blocked; no real
+// Offline smoke test for the actual meta CSP and pinned font. Synthetic SDK
+// modules are served from the local vendor paths, all external requests are blocked; no real
 // authentication session, API, data source or production page is contacted.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -33,7 +33,7 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
-const sdkOrigin = "https://www.gstatic.com/firebasejs/10.12.5/";
+const sdkPath = "/assets/firebase-v12.19.0/";
 const sdkModules = {
   "firebase-app.js": "export const initializeApp = () => ({});",
   "firebase-auth.js": `
@@ -69,15 +69,11 @@ const fontResponses = [];
 try {
   await context.route("**/*", (route) => {
     const url = new URL(route.request().url());
-    if (url.href.startsWith(sdkOrigin) && Object.hasOwn(sdkModules, url.pathname.split("/").at(-1))) {
+    if (url.origin === origin && url.pathname.startsWith(sdkPath) && Object.hasOwn(sdkModules, url.pathname.split("/").at(-1))) {
       const name = url.pathname.split("/").at(-1);
       assert.equal(route.request().headers().referer, undefined);
       sdkSeen.add(name);
-      return route.fulfill({
-        body: sdkModules[name],
-        contentType: "text/javascript",
-        headers: { "Access-Control-Allow-Origin": "*" }
-      });
+      return route.fulfill({ body: sdkModules[name], contentType: "text/javascript" });
     }
     if (url.origin !== origin) {
       unexpectedExternal.push(url.origin);
@@ -118,7 +114,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#loginBtn") && !document.querySelector("#loginBtn").hidden);
   await page.waitForFunction(() => document.querySelector("#syncStatus")?.textContent === "로그인 필요");
   await page.evaluate(() => document.fonts.ready);
-  assert.deepEqual([...sdkSeen].sort(), Object.keys(sdkModules).sort(), "all dynamic Firebase SDK module imports satisfy the CSP");
+  assert.deepEqual([...sdkSeen].sort(), Object.keys(sdkModules).sort(), "all local dynamic Firebase SDK module imports satisfy the CSP");
   assert.ok(await page.evaluate(() => [...document.fonts].some((face) => face.status === "loaded" && face.family.includes("Pretendard Variable"))));
   assert.ok(fontResponses.includes(200), "pinned local font is available");
   for (const width of [1440, 1280, 390, 430]) {

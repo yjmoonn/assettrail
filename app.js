@@ -2298,6 +2298,9 @@ async function loadPriceBook() {
 }
 
 function priceFileCandidates() {
+  // The separate external service consumes only the already-public market feed.
+  // It never needs access to the personal Firebase project or an owner token.
+  if (window.assetTrailPublicRelease === true) return [PUBLIC_PRICE_FILE_URL, PRICE_FILE_PATH];
   const candidates = [PRICE_FILE_PATH];
   const protocol = window.location?.protocol || "";
   const host = window.location?.hostname || "";
@@ -2323,6 +2326,9 @@ function priceFetchOptions(url) {
 }
 
 function symbolFileUrl() {
+  if (window.assetTrailPublicRelease === true) {
+    return activePriceFileUrl === PUBLIC_PRICE_FILE_URL ? PUBLIC_SYMBOL_FILE_URL : SYMBOL_FILE_PATH;
+  }
   const manifestPath = String(priceBook.symbolFile || SYMBOL_FILE_PATH).trim() || SYMBOL_FILE_PATH;
   try {
     if (/^https?:\/\//i.test(activePriceFileUrl)) {
@@ -2388,28 +2394,64 @@ function isSameOriginUrl(url) {
 }
 
 async function initFirebase() {
+  const publicRelease = window.assetTrailPublicRelease === true;
+  const appCheckSiteKey = window.assetTrailAppCheckSiteKey;
+  const appCheckRequested = publicRelease || appCheckSiteKey !== undefined;
   if (!hasFirebaseConfig()) {
-    setSyncStatus("이 기기에 저장됨");
+    if (appCheckRequested) {
+      cloud.enabled = false;
+      cloud.ready = false;
+    }
+    setSyncStatus(appCheckRequested ? "클라우드 보안 설정 확인 실패" : "이 기기에 저장됨");
     return;
   }
 
+  let appModule;
+  let app = null;
+  let appCheckReady = !appCheckRequested;
   try {
+    if (appCheckRequested && (typeof appCheckSiteKey !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(appCheckSiteKey))) {
+      throw new Error("App Check configuration is missing or invalid");
+    }
     const modules = window.assetTrailFirebaseModules || {};
-    const appModule = modules.app || await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js");
-    const authModule = modules.auth || await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js");
-    const firestoreModule = modules.firestore || await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js");
+    appModule = modules.app || await import("./assets/firebase-v12.19.0/firebase-app.js");
+    app = appModule.initializeApp(firebaseConfig);
+    // Obtain protection before constructing any Auth, Firestore or Functions
+    // instances. The public build must never silently use unprotected cloud
+    // services if verification is unavailable or the configuration is wrong.
+    if (appCheckRequested) {
+      const appCheckModule = modules.appCheck || await import("./assets/firebase-v12.19.0/firebase-app-check.js");
+      const appCheck = appCheckModule.initializeAppCheck(app, {
+        provider: new appCheckModule.ReCaptchaEnterpriseProvider(appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true
+      });
+      let timer;
+      try {
+        const verification = await Promise.race([
+          appCheckModule.getToken(appCheck),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("App Check verification timed out")), 20_000);
+          })
+        ]);
+        if (typeof verification?.token !== "string" || !verification.token) throw new Error("App Check verification failed");
+        appCheckReady = true;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const authModule = modules.auth || await import("./assets/firebase-v12.19.0/firebase-auth.js");
+    const firestoreModule = modules.firestore || await import("./assets/firebase-v12.19.0/firebase-firestore.js");
     let functionsModule = modules.functions || null;
     const runningInNodeTest = typeof process !== "undefined" && Boolean(process.versions?.node);
     const runningInJsdom = String(window.navigator?.userAgent || "").toLowerCase().includes("jsdom");
     if (!functionsModule && !runningInNodeTest && !runningInJsdom && ["http:", "https:"].includes(window.location?.protocol)) {
       try {
-        functionsModule = await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-functions.js");
+        functionsModule = await import("./assets/firebase-v12.19.0/firebase-functions.js");
       } catch (error) {
         console.warn("가격 최신화 함수가 아직 배포되지 않았습니다.", error);
       }
     }
 
-    const app = appModule.initializeApp(firebaseConfig);
     cloud.auth = authModule.getAuth(app);
     cloud.db = firestoreModule.getFirestore(app);
     cloud.provider = new authModule.GoogleAuthProvider();
@@ -2462,6 +2504,21 @@ async function initFirebase() {
         setSyncStatus(`로그인 실패: ${error.code || "unknown"}`);
       });
   } catch (error) {
+    if (appCheckRequested) {
+      cloud.enabled = false;
+      cloud.ready = false;
+      // Avoid leaking provider errors, token material or configuration values.
+      console.error("Protected cloud initialization failed; cloud services disabled.");
+      setSyncStatus(appCheckReady ? "클라우드 준비 실패" : "클라우드 보안 확인 실패");
+      if (app && typeof appModule?.deleteApp === "function") {
+        try {
+          await appModule.deleteApp(app);
+        } catch {
+          // The failed cloud session remains disabled even if cleanup fails.
+        }
+      }
+      return;
+    }
     console.error(error);
     setSyncStatus("클라우드 준비 실패");
   }
@@ -14186,6 +14243,10 @@ async function requestPriceRefreshFromApp({ createPerformanceObservation = true 
     setPriceStatus("최신 확정 종가", true);
     return { ok: true, alreadyFresh: true };
   }
+  if (window.assetTrailPublicRelease === true) {
+    setPriceStatus("공개 가격표 갱신 대기");
+    return { ok: false, reason: "public-feed-pending" };
+  }
   if (!cloud.user || !cloud.requestPriceRefresh) {
     setPriceStatus("로그인 후 가격 최신화 가능");
     return { ok: false, reason: "authentication-required" };
@@ -14361,7 +14422,9 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       const refreshResult = await requestPriceRefreshFromApp({ createPerformanceObservation: false });
       if (!sameAccount()) return false;
       if (!refreshResult.ok) {
-        const message = refreshResult.reason === "authentication-required"
+        const message = refreshResult.reason === "public-feed-pending"
+          ? "공개 가격표의 확정 종가가 아직 갱신되지 않아 조회 기록을 저장하지 않았습니다. 가격표가 갱신된 뒤 다시 시도하세요."
+          : refreshResult.reason === "authentication-required"
           ? "최신 확정 종가 인증이 만료되어 조회 기록을 저장하지 않았습니다. 로그인한 상태에서 설정의 가격표 > 가격 최신화를 실행한 뒤 다시 저장하세요."
           : refreshResult.reason === "timeout"
             ? "최신 확정 종가 인증이 만료되어 자동 가격 최신화를 요청했지만 10분 안에 완료되지 않았습니다. 가격표 상태를 확인한 뒤 다시 저장하세요."

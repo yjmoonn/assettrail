@@ -1,5 +1,9 @@
 const { randomUUID } = require("node:crypto");
 
+// Public web config already identifies this existing personal project. Only a
+// matching server runtime ID can preserve its established owner behavior.
+const PERSONAL_PROJECT_ID = "assettrail-6f676";
+const LOCAL_DEMO_PROJECT_ID = "demo-assettrail-public-e2e";
 const RECENT_AUTH_SECONDS = 5 * 60;
 // The lease exceeds the callable's 540-second timeout, including a small buffer.
 const ERASURE_LEASE_MS = 10 * 60 * 1000;
@@ -43,6 +47,62 @@ function erasureRef(db, uid) {
   return db.doc(`accountErasures/${uid}`);
 }
 
+// Use trusted runtime configuration only, not a UID, project or mode from
+// client data. Conflicting/missing project identities fail closed.
+function resolveRuntimeProjectId({ appProjectId, gcloudProject, googleCloudProject } = {}) {
+  const ids = [appProjectId, gcloudProject, googleCloudProject]
+    .filter((value) => typeof value === "string" && value.length > 0);
+  return ids.length > 0 && ids.every((id) => id === ids[0]) ? ids[0] : null;
+}
+
+function isLoopbackEmulatorEndpoint(value) {
+  if (typeof value !== "string") return false;
+  const match = /^(?:127\.0\.0\.1|\[::1\]|localhost):([0-9]{1,5})$/.exec(value);
+  const port = match ? Number(match[1]) : 0;
+  return port > 0 && port <= 65535;
+}
+
+function isLocalDemoRuntime(projectId, env) {
+  return projectId === LOCAL_DEMO_PROJECT_ID && env.FUNCTIONS_EMULATOR === "true"
+    && isLoopbackEmulatorEndpoint(env.FIRESTORE_EMULATOR_HOST)
+    && isLoopbackEmulatorEndpoint(env.FIREBASE_AUTH_EMULATOR_HOST)
+    && isLoopbackEmulatorEndpoint(env.FIREBASE_EMULATOR_HUB);
+}
+
+// requestApp is ONLY request.app from the callable framework. Firebase
+// verifies provided tokens and populates this context even when its global
+// enforceAppCheck option is false. Never read client body/header fields or
+// decode unverified tokens ourselves to satisfy this gate.
+function requireCallableAppCheck({ projectId, requestApp, env = {} }) {
+  // The personal project keeps its established behavior.
+  if (projectId === PERSONAL_PROJECT_ID) return;
+  // The real release must never have an emulator/debug-mode escape hatch.
+  if (isLocalDemoRuntime(projectId, env)) return;
+  if (!projectId || env.FUNCTIONS_EMULATOR === "true" || env.FIREBASE_DEBUG_MODE === "true"
+      || env.FIRESTORE_EMULATOR_HOST || env.FIREBASE_AUTH_EMULATOR_HOST || env.FIREBASE_EMULATOR_HUB) {
+    throw new SecurityControlError("failed-precondition", "안전한 앱 확인 환경이 설정되지 않았습니다.");
+  }
+  if (!requestApp || typeof requestApp.appId !== "string" || !requestApp.appId
+      || requestApp.token?.app_id !== requestApp.appId) {
+    throw new SecurityControlError("failed-precondition", "앱 확인을 완료한 후 다시 시도해 주세요.");
+  }
+}
+
+async function requireHistoricalPriceAccess({ db, transaction, uid, projectId }) {
+  if (projectId === PERSONAL_PROJECT_ID) return;
+  if (!projectId) {
+    throw new SecurityControlError("permission-denied", "가격 조회 접근 정책을 확인할 수 없습니다.");
+  }
+  const policy = await transaction.get(db.doc("system/publicAccessPolicy"));
+  const mode = policy.exists ? policy.data()?.mode : null;
+  if (mode === "OPEN") return;
+  if (mode === "PILOT") {
+    const membership = await transaction.get(db.doc(`users/${uid}/privateAccess/primary`));
+    if (membership.exists && membership.data()?.enabled === true) return;
+  }
+  throw new SecurityControlError("permission-denied", "이 계정의 가격 조회가 아직 허용되지 않았습니다.");
+}
+
 function currentCount(data, windowName, countName, window) {
   const count = data?.[countName];
   if (data?.[windowName] !== window) return 0;
@@ -66,7 +126,7 @@ function nextCounts(data, now, minuteLimit, dayLimit) {
 
 // A reservation is charged before any upstream request, including partial failures.
 // A per-user counter lives in the owner's erased subtree; the global counter stores no UID.
-async function reserveHistoricalPriceRequest({ db, auth, now = Date.now() }) {
+async function reserveHistoricalPriceRequest({ db, auth, projectId, now = Date.now() }) {
   const uid = authenticatedUid(auth);
   const marker = erasureRef(db, uid);
   const user = db.doc(`users/${uid}/system/historicalPriceQuota`);
@@ -76,6 +136,9 @@ async function reserveHistoricalPriceRequest({ db, auth, now = Date.now() }) {
     if (markerSnapshot.exists) {
       throw new SecurityControlError("permission-denied", "삭제 중이거나 삭제된 계정의 가격 조회를 사용할 수 없습니다.");
     }
+    // The enrollment and erasure checks are part of the same atomic
+    // reservation. A client cannot consume quota through an unapproved account.
+    await requireHistoricalPriceAccess({ db, transaction, uid, projectId });
     const userSnapshot = await transaction.get(user);
     const globalSnapshot = await transaction.get(global);
     const userCounts = nextCounts(userSnapshot.data(), now, HISTORY_QUOTAS.userMinute, HISTORY_QUOTAS.userDay);
@@ -175,6 +238,7 @@ async function deleteAuthenticatedAccount({ db, authService, request, now = Date
 
 module.exports = {
   SecurityControlError, authenticatedUid, requireRecentAuth,
+  PERSONAL_PROJECT_ID, resolveRuntimeProjectId, requireCallableAppCheck,
   reserveHistoricalPriceRequest, deleteAuthenticatedAccount, HISTORY_QUOTAS,
   ERASURE_LEASE_MS, ERASURE_TOMBSTONE_MS
 };

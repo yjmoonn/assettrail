@@ -4,7 +4,7 @@
   "description": "AssetTrail static finance tracker",
   "private": true,
   "scripts": {
-    "check:js": "node --check decision-engine.js && node --check action-engine.js && node --check ledger-engine.js && node --check performance-engine.js && node --check broker-csv-engine.js && node --check broker-csv-adapter-standard.js && node --check external-data-engine.js && node --check etf-exposure-engine.js && node --check ai-report-engine.js && node --check ai-review-export-engine.js && node --check history-repository.js && node --check scripts/manage_us_tickers.mjs && node --check app.js && node --check account-erasure-engine.js",
+    "check:js": "node --check decision-engine.js && node --check action-engine.js && node --check ledger-engine.js && node --check performance-engine.js && node --check broker-csv-engine.js && node --check broker-csv-adapter-standard.js && node --check external-data-engine.js && node --check etf-exposure-engine.js && node --check ai-report-engine.js && node --check ai-review-export-engine.js && node --check history-repository.js && node --check scripts/manage_us_tickers.mjs && node --check app.js && node --check account-erasure-engine.js && node --check functions/index.js && node --check functions/security-controls.js && node --check functions/historical-prices.js && node --check scripts/check_public_release.mjs && node --check scripts/prepare_public_release.mjs && node --check scripts/render_public_privacy.mjs && node --check scripts/prepare_static_site.mjs && node --check scripts/prepare_public_rules.mjs",
     "test:decision": "node tests/decision-engine.test.mjs",
     "test:action": "node tests/action-engine.test.mjs",
     "test:action-app": "node tests/app-action-support.test.mjs",
@@ -32,12 +32,19 @@
     "test:workflow": "node tests/deploy-workflow.test.mjs",
     "test:symbols": "node tests/app-symbols.test.mjs",
     "test:price-requests": "python3 tests/generate-prices-requests.test.py",
-    "test:firestore": "firebase emulators:exec --project demo-assettrail-security --only firestore \"node tests/firestore-rules.test.mjs\"",
+    "test:firestore": "firebase emulators:exec --project demo-assettrail-security --only firestore \"node tests/firestore-rules.test.mjs && node tests/public-firestore-rules.test.mjs\"",
     "tickers:review": "node scripts/manage_us_tickers.mjs",
-    "test": "npm run check:js && npm run test:decision && npm run test:action && npm run test:action-app && npm run test:ledger && npm run test:performance && npm run test:broker-csv && npm run test:stage5 && npm run test:ai-review && npm run test:history && npm run test:history-race && npm run test:product && npm run test:investment && npm run test:prices && npm run test:workflow && npm run test:price-fallback && npm run test:symbols && npm run test:cloud && npm run test:cloud-history-gc && npm run test:cloud-conflict && npm run test:cloud-auth-race && npm run test:account-erasure && npm run test:backend-security && npm run test:frontend-security && npm run test:cloud-prices && npm run test:data && npm run test:price-requests && npm run test:firestore",
+    "test": "npm run check:js && npm run test:decision && npm run test:action && npm run test:action-app && npm run test:ledger && npm run test:performance && npm run test:broker-csv && npm run test:stage5 && npm run test:ai-review && npm run test:history && npm run test:history-race && npm run test:product && npm run test:investment && npm run test:prices && npm run test:workflow && npm run test:vendor-sdk && npm run test:hosting-static && npm run test:public-release && npm run test:price-fallback && npm run test:symbols && npm run test:cloud && npm run test:cloud-history-gc && npm run test:cloud-conflict && npm run test:cloud-auth-race && npm run test:account-erasure && npm run test:backend-security && npm run test:frontend-security && npm run test:cloud-prices && npm run test:data && npm run test:price-requests && npm run test:firestore",
     "test:account-erasure": "node tests/account-erasure-engine.test.mjs && node tests/app-account-erasure.test.mjs",
     "test:backend-security": "node tests/backend-security.test.mjs",
-    "test:frontend-security": "node tests/frontend-security.test.mjs"
+    "test:frontend-security": "node tests/frontend-security.test.mjs",
+    "vendor:firebase": "node scripts/vendor-firebase-sdk.mjs",
+    "test:vendor-sdk": "node scripts/vendor-firebase-sdk.mjs --check && node tests/vendor-firebase-sdk.test.mjs",
+    "test:vendor-sdk-browser": "node tests/vendor-firebase-browser.test.mjs",
+    "test:hosting-static": "node tests/hosting-static.test.mjs",
+    "test:hosting-emulator": "node tests/hosting-emulator.test.mjs",
+    "test:public-release": "node tests/public-release-gate.test.mjs",
+    "test:external-emulator": "node tests/run-emulator-integration.mjs"
   },
   "repository": {
     "type": "git",
@@ -56,7 +63,8 @@
     "firebase": "^12.13.0",
     "firebase-tools": "^15.25.0",
     "jsdom": "^29.1.1",
-    "playwright-core": "1.56.1"
+    "playwright-core": "1.56.1",
+    "yaml": "2.9.0"
   },
   "overrides": {
     "@firebase/firestore": {

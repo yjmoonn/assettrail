@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "mode": "pilot",
+  "target": { "projectId": "", "hostingOrigin": "", "revision": "" },
+  "operator": { "publicName": "", "contactEmail": "" },
+  "privacy": {
+    "effectiveDate": "", "serviceBackupDays": null, "applicationLogDays": null,
+    "requiredAuditRetention": "", "firestoreRegion": "", "functionsRegion": "", "processors": []
+  },
+  "budget": { "currency": "KRW", "monthlyAlertAmount": null },
+  "checks": {
+    "separateFirebaseProject": null,
+    "requiredChecksSucceeded": null,
+    "dependenciesReviewed": null,
+    "serverRulesAndFunctionsVerified": null,
+    "googleSignInAndSyncVerified": null,
+    "syntheticAccountDeletionVerified": null,
+    "backupRestoreVerified": null,
+    "actualHostingHeadersVerified": null,
+    "marketFeedVerified": null,
+    "appCheckVerified": null,
+    "leastPrivilegeAdminVerified": null,
+    "budgetAndUsageAlertsVerified": null,
+    "privateSupportContactVerified": null,
+    "privacyPolicyReviewed": null,
+    "deletionAndRetentionSettingsVerified": null,
+    "pilotAccessControlVerified": null,
+    "incidentResponseAndRollbackVerified": null,
+    "pilotObservationCompleted": null
+  },
+  "pilotObservationDays": null
+}
