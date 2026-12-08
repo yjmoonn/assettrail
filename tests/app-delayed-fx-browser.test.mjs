@@ -7,6 +7,9 @@ import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-tes
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { manifest, syntheticState, syntheticUser } from './delayed-fx-fixture.mjs';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+// The locally served SDK's CDN imports must follow the installed package
+// version so dependency updates do not send any fixture traffic to the CDN.
+const firebaseSdkVersion = JSON.parse(readFileSync(resolve('node_modules/firebase/package.json'), 'utf8')).version;
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Firestore Emulator is required');
 const projectId = 'demo-assettrail-fx';
 const [host, port] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
@@ -59,7 +62,7 @@ const routeHandler = async route => {
  try {
   let body = readFileSync(resolve(file));
   if (file.endsWith('.js')) {
-   body = body.toString().replaceAll('https://www.gstatic.com/firebasejs/12.13.0/', '/sdk/');
+   body = body.toString().replaceAll(`https://www.gstatic.com/firebasejs/${firebaseSdkVersion}/`, '/sdk/');
    if (file === 'app.js') body = `await import('/__bootstrap.js');\n${body}\nwindow.browserFx = {
      ready: () => Boolean(cloud.docRef && historyStorage.ready && priceBook.loaded && !cloudPushInFlight),
      snapshots: () => JSON.parse(JSON.stringify(state.snapshots)), events: () => JSON.stringify(state.events),
