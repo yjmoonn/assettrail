@@ -92,7 +92,7 @@ function pricesFor(mark, { missing = false } = {}) {
   };
 }
 
-const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json" };
+const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2" };
 const server = createServer(async (req, res) => {
   try {
     const pathname = new URL(req.url, "http://127.0.0.1").pathname;
@@ -100,9 +100,10 @@ const server = createServer(async (req, res) => {
       res.setHeader("content-type", mime[".js"]);
       return res.end("window.firebaseConfig = {};");
     }
-    // Static root files only; never serve local files outside the test app.
+    // Static root files and the pinned font only; never serve local files outside the test app.
     const filename = pathname === "/" ? "index.html" : pathname.slice(1);
-    if (!/^[a-z][a-z0-9-]*\.(?:html|js|css|svg|json)$/i.test(filename)) throw new Error("Unsupported test path");
+    if (!/^[a-z][a-z0-9-]*\.(?:html|js|css|svg|json)$/i.test(filename) &&
+        filename !== "assets/pretendard-v1.3.9/PretendardVariable.woff2") throw new Error("Unsupported test path");
     res.setHeader("content-type", mime[path.extname(filename)]);
     res.end(await readFile(path.join(root, filename)));
   } catch {

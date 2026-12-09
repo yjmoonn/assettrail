@@ -1,0 +1,2 @@
+# CI-only advisory scanner; install separately from the market-data generator.
+pip-audit==2.10.1

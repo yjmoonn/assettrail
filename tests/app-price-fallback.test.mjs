@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
 const html = readFileSync("index.html", "utf8");
-const appCode = [readFileSync("ledger-engine.js", "utf8"), readFileSync("app.js", "utf8")].join("\n");
+const appCode = [readFileSync("ledger-engine.js", "utf8"), readFileSync("app.js", "utf8"), `window.__priceFeedTest = {
+  load: initPrices,
+  refresh: requestPriceRefreshFromApp,
+  configuredOwnerRefresh(callback) { cloud.user = { uid: "synthetic" }; cloud.requestPriceRefresh = callback; },
+  symbolUrl: symbolFileUrl
+};`].join("\n");
 
 const dom = new JSDOM(html, {
   pretendToBeVisual: true,
@@ -108,3 +113,19 @@ assert.match(window.document.querySelector("#assetRows").textContent, /종가 \$
 
 window.document.querySelector("#syncAssetsBtn").click();
 assert.equal(window.document.querySelector("#currentInvestable").value, "247,048");
+
+// The separate external deployment reads the public market feed first and
+// never asks the personal owner's price-refresh function to dispatch a job.
+window.assetTrailPublicRelease = true;
+fetchCalls.length = 0;
+assert.equal(await window.__priceFeedTest.load(), true);
+assert.equal(fetchCalls.length, 1);
+assert.match(fetchCalls[0], /^https:\/\/yjmoonn\.github\.io\/assettrail\/prices\.json\?v=/);
+assert.equal(window.__priceFeedTest.symbolUrl(), "https://yjmoonn.github.io/assettrail/symbols.json");
+let ownerRefreshCalls = 0;
+window.__priceFeedTest.configuredOwnerRefresh(async () => { ownerRefreshCalls += 1; });
+const stalePublicPrice = await window.__priceFeedTest.refresh();
+assert.equal(stalePublicPrice.reason, "public-feed-pending");
+assert.equal(ownerRefreshCalls, 0);
+window.close();
+console.log("Personal and independent public market-feed behavior passed.");

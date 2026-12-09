@@ -37,6 +37,26 @@
 | `npm run test:firestore` | Firebase Emulator로 Firestore Rules 검증 |
 | `npm test` | 전체 검증을 순서대로 실행 |
 
+## P0 보안 회귀 테스트
+
+- `npm run test:account-erasure`: 명시적인 동의·본인 재인증·계정 확인, 모의 서버 성공/실패, 사용자별 로컬 정리, 유휴 화면 잠금, AI 질문 복사 확인.
+- `npm run test:backend-security`: 모의 데이터베이스/인증 환경의 삭제 처리·실패 상태/재시도, 과거 가격 요청 한도 및 입력 제한.
+- `npm run test:frontend-security`: CSP 메타, 정적 자산, 자체 호스팅 폰트와 개인정보 안내.
+- `CHROMIUM_PATH="$(command -v chromium)" node tests/frontend-security-browser.test.mjs`: 외부 요청을 차단한 격리 Chromium 환경의 실제 CSP/폰트/개인정보 안내 검사. CI에서는 `google-chrome` 사용.
+- `npm run test:firestore`: `demo-assettrail-security` 프로젝트 ID 및 로컬 Firestore Emulator만 사용한다. 운영 데이터·사용자 인증으로 시험하지 않는다.
+- `npm audit --package-lock-only --audit-level=high` 및 `npm audit --prefix functions --package-lock-only --audit-level=high`: 각 잠금 파일 감사. CI는 Python 해시 잠금(`requirements.txt`, `requirements-audit.txt`)의 무결성 및 감사도 별도로 검사한다.
+
+운영 구성과 외부 공개 판단은 [공개 전 보안 확인표](SECURITY_RELEASE_CHECKLIST.md)를 따른다. 성공한 에뮬레이터 결과를 운영 설정이 확인되었다는 근거로 삼지 않는다.
+
+## 독립 외부 서비스 공개 검증
+
+- `npm run test:vendor-sdk` 및 `npm run test:vendor-sdk-browser`: 잠금 버전의 자체 호스팅 Firebase SDK 무결성, 정상 SDK 초기화와 App Check 모의 실패 차단.
+- `npm run test:hosting-static`, `npm run test:hosting-emulator`: 독립 검증용 파일 허용 목록 및 실제 로컬 HTTP 응답 보안 헤더.
+- `npm run test:public-release`: 운영 증거 없는 공개 파일 생성 차단, 합성 증거·공개 시장 형태 자료를 이용한 로컬 산출물 검증.
+- `npm run test:firestore`는 개인 기본 규칙과 외부 프로젝트용 초대/OPEN 생성 규칙을 모두 demo 에뮬레이터에서 확인.
+- `npm ci --prefix functions` 후 `CHROMIUM_PATH="$(command -v chromium)" npm run test:external-emulator`: 실제 Web SDK/로컬 Auth·Firestore·Functions를 연결한 합성 사용자 정상 로그인·기록 저장·새 브라우저 복구·계정 삭제 및 다른 사용자 기록 보존. 실제 Google OAuth/운영 프로젝트나 실제 reCAPTCHA 토큰을 사용하는 검사가 아니다.
+- 2026-12-08의 별도 실제 공개 시장 데이터 생성 테스트는 잠금 Python 버전에서 성공했다. 운영 사용자 데이터, Firebase API 또는 개인 기록은 호출하지 않았다.
+
 ## 기본 검증
 
 문서만 변경한 경우:

@@ -46,3 +46,8 @@ coverage/
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
+
+# Operator-only external launch evidence/config (never commit actual evidence)
+public-release-evidence.json
+public-firebase-client.json
+*.public-release-evidence.local.json

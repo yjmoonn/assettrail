@@ -3,17 +3,181 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedInAs(userId) {
-      return request.auth != null && request.auth.uid == userId;
+      return request.auth != null && request.auth.uid == userId
+        && !exists(/databases/$(database)/documents/accountErasures/$(userId));
+    }
+
+    // New writes obey the current portable-state limits while older stored
+    // documents remain readable and migratable by their owner.
+    function optionalList(data, field, limit) {
+      return !(field in data) || (data[field] is list && data[field].size() <= limit);
+    }
+
+    function optionalMap(data, field, limit) {
+      return !(field in data) || (data[field] is map && data[field].keys().size() <= limit);
+    }
+
+    function optionalText(data, field, limit) {
+      return !(field in data) || (data[field] is string && data[field].size() <= limit);
+    }
+
+    function optionalNullableText(data, field, limit) {
+      return !(field in data) || data[field] == null || optionalText(data, field, limit);
+    }
+
+    function boundedInt(value, limit) {
+      return value is int && value >= 0 && value <= limit;
+    }
+
+    function optionalInt(data, field, limit) {
+      return !(field in data) || boundedInt(data[field], limit);
+    }
+
+    function optionalNumber(data, field, limit) {
+      return !(field in data) || (data[field] is number && data[field] >= -limit && data[field] <= limit);
+    }
+
+    function validSchemaVersion(data) {
+      return !( 'schemaVersion' in data) || (data.schemaVersion is int
+        && data.schemaVersion >= 1 && data.schemaVersion <= 11);
+    }
+
+    function validLedgerMeta(meta) {
+      return meta is map && meta.keys().size() <= 8
+        && optionalText(meta, 'activeLedgerId', 160)
+        && optionalInt(meta, 'eventCount', 50000)
+        && optionalText(meta, 'eventFingerprint', 64)
+        && optionalNullableText(meta, 'baselineDate', 10)
+        && optionalNullableText(meta, 'migratedAt', 64);
+    }
+
+    function validHistoryMeta(meta) {
+      return meta is map
+        && meta.keys().hasAll(['schemaVersion', 'snapshotCount', 'performanceCount', 'chunkCount', 'contentFingerprint', 'updatedAt'])
+        && meta.keys().hasOnly(['schemaVersion', 'activeHistoryId', 'historyId', 'snapshotCount', 'performanceCount', 'chunkCount', 'contentFingerprint', 'updatedAt'])
+        && meta.schemaVersion == 'assettrail.history.v1'
+        && meta.get('activeHistoryId', meta.get('historyId', '')) is string
+        && meta.get('activeHistoryId', meta.get('historyId', '')).size() > 0
+        && meta.get('activeHistoryId', meta.get('historyId', '')).size() <= 160
+        && boundedInt(meta.snapshotCount, 10000)
+        && boundedInt(meta.performanceCount, 10000)
+        && boundedInt(meta.chunkCount, 20000)
+        && meta.contentFingerprint is string
+        && meta.contentFingerprint.matches('^history-v1:[a-f0-9]{64}$')
+        && meta.updatedAt is string && meta.updatedAt.size() <= 64;
+    }
+
+    function validPrimary(data) {
+      // Include the legacy flat-event/history formats and schemas without
+      // revision or schemaVersion so an older user's account can migrate.
+      return data.keys().hasAll(['assets'])
+        && data.keys().hasOnly([
+          'schemaVersion', 'assets', 'decisionProfiles', 'watchlist', 'realizedTrades',
+          'tradeJournalEntries', 'events', 'ledgerMeta', 'snapshots',
+          'performanceObservations', 'historyMeta', 'meta', 'portfolioTargets',
+          'policyProfile', 'contributionPlan', 'retirementScenarios', 'retirement',
+          'revision', 'updatedAt', 'cloudUpdatedAt'
+        ])
+        && validSchemaVersion(data)
+        && optionalList(data, 'assets', 2000)
+        && optionalList(data, 'decisionProfiles', 4000)
+        && optionalList(data, 'watchlist', 2000)
+        && optionalList(data, 'realizedTrades', 10000)
+        && optionalList(data, 'tradeJournalEntries', 10000)
+        && optionalList(data, 'events', 50000)
+        && optionalList(data, 'snapshots', 10000)
+        && optionalList(data, 'performanceObservations', 10000)
+        && optionalList(data, 'retirementScenarios', 200)
+        && optionalMap(data, 'meta', 32)
+        && optionalMap(data, 'portfolioTargets', 16)
+        && optionalMap(data, 'policyProfile', 16)
+        && optionalMap(data, 'contributionPlan', 16)
+        && optionalMap(data, 'retirement', 32)
+        && (!( 'ledgerMeta' in data) || validLedgerMeta(data.ledgerMeta))
+        && (!( 'historyMeta' in data) || validHistoryMeta(data.historyMeta))
+        && optionalInt(data, 'revision', 9007199254740991)
+        && optionalText(data, 'updatedAt', 64)
+        && optionalNullableText(data, 'cloudUpdatedAt', 64);
+    }
+
+    function validEvent(data, eventId, ledgerId) {
+      return data.keys().hasAll(['eventId', 'type', 'accountId', 'tradeDate'])
+        && data.keys().hasOnly([
+          'eventId', 'type', 'accountId', 'tradeDate', 'settlementDate', 'sequence',
+          'createdAt', 'sourceSystem', 'sourceId', 'note', 'reason', 'correctsEventId',
+          'auditDate', 'assetId', 'instrumentKey', 'cashAssetId', 'cashAccountId',
+          'quantity', 'price', 'currency', 'fxRate', 'fxRateKnown', 'feeKRW',
+          'taxKRW', 'grossAmount', 'grossAmountKRW', 'amount', 'amountKRW',
+          'numerator', 'denominator', 'counterCashAssetId', 'counterCashAccountId',
+          'counterAmount', 'counterCurrency', 'counterFxRate', 'conversionRate',
+          'counterAmountKRW', 'balanceKind', 'unitCost', 'targetEventId'
+        ])
+        && data.eventId == eventId && optionalText(data, 'eventId', 240)
+        && ledgerId.size() <= 160
+        && data.type in ['BUY', 'SELL', 'DEPOSIT', 'WITHDRAWAL', 'DIVIDEND', 'INTEREST',
+          'FEE', 'TAX', 'CASH_ADJUSTMENT', 'SPLIT', 'VALUATION', 'FX',
+          'OPENING_BALANCE', 'CANCEL']
+        && data.accountId is string && data.accountId.size() > 0 && data.accountId.size() <= 240
+        && data.tradeDate is string && data.tradeDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && optionalText(data, 'settlementDate', 10)
+        && optionalInt(data, 'sequence', 1000000000000000)
+        && optionalText(data, 'createdAt', 64)
+        && optionalText(data, 'sourceSystem', 120)
+        && optionalText(data, 'sourceId', 240)
+        && optionalText(data, 'note', 10000)
+        && optionalText(data, 'reason', 10000)
+        && optionalText(data, 'correctsEventId', 240)
+        && optionalText(data, 'auditDate', 10)
+        && optionalText(data, 'assetId', 240)
+        && optionalText(data, 'instrumentKey', 240)
+        && optionalText(data, 'cashAssetId', 240)
+        && optionalText(data, 'cashAccountId', 240)
+        && optionalText(data, 'counterCashAssetId', 240)
+        && optionalText(data, 'counterCashAccountId', 240)
+        && optionalText(data, 'targetEventId', 240)
+        && optionalText(data, 'balanceKind', 32)
+        && optionalText(data, 'currency', 3)
+        && optionalText(data, 'counterCurrency', 3)
+        && (!( 'fxRateKnown' in data) || data.fxRateKnown is bool)
+        && optionalNumber(data, 'quantity', 1000000000000000)
+        && optionalNumber(data, 'price', 1000000000000000)
+        && (!( 'fxRate' in data) || data.fxRate == null || optionalNumber(data, 'fxRate', 1000000000000000))
+        && optionalNumber(data, 'feeKRW', 1000000000000000)
+        && optionalNumber(data, 'taxKRW', 1000000000000000)
+        && optionalNumber(data, 'grossAmount', 1000000000000000)
+        && optionalNumber(data, 'grossAmountKRW', 1000000000000000)
+        && optionalNumber(data, 'amount', 1000000000000000)
+        && optionalNumber(data, 'amountKRW', 1000000000000000)
+        && optionalNumber(data, 'numerator', 1000000000000000)
+        && optionalNumber(data, 'denominator', 1000000000000000)
+        && optionalNumber(data, 'counterAmount', 1000000000000000)
+        && optionalNumber(data, 'counterFxRate', 1000000000000000)
+        && optionalNumber(data, 'conversionRate', 1000000000000000)
+        && optionalNumber(data, 'counterAmountKRW', 1000000000000000)
+        && optionalNumber(data, 'unitCost', 1000000000000000);
+    }
+
+    function validBackup(data, backupId) {
+      // Preserve a previously stored legacy state without reinterpreting it.
+      return backupId.size() <= 160
+        && data.keys().hasAll(['sourceSchemaVersion', 'sourceRevision', 'createdAt', 'state'])
+        && data.keys().hasOnly(['sourceSchemaVersion', 'sourceRevision', 'reason', 'createdAt', 'state'])
+        && data.sourceSchemaVersion is int && data.sourceSchemaVersion >= 1 && data.sourceSchemaVersion <= 11
+        && boundedInt(data.sourceRevision, 9007199254740991)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && (!( 'reason' in data) || data.reason in ['SCHEMA_MIGRATION', 'FORCED_CONFLICT_UPLOAD'])
+        && data.state is map && data.state.keys().size() <= 40;
     }
 
     match /users/{userId}/financeData/primary {
-      allow read, write: if signedInAs(userId);
+      allow read, delete: if signedInAs(userId);
+      allow create, update: if signedInAs(userId) && validPrimary(request.resource.data);
     }
 
     match /users/{userId}/financeData/primary/ledgers/{ledgerId}/events/{eventId} {
       allow read: if signedInAs(userId);
       allow create: if signedInAs(userId)
-        && request.resource.data.eventId == eventId;
+        && validEvent(request.resource.data, eventId, ledgerId);
       allow update: if signedInAs(userId)
         && request.resource.data == resource.data;
       allow delete: if false;
@@ -21,7 +185,7 @@ service cloud.firestore {
 
     match /users/{userId}/financeData/primary/backups/{backupId} {
       allow read: if signedInAs(userId);
-      allow create: if signedInAs(userId);
+      allow create: if signedInAs(userId) && validBackup(request.resource.data, backupId);
       allow update: if signedInAs(userId)
         && request.resource.data == resource.data;
       allow delete: if false;
@@ -53,8 +217,10 @@ service cloud.firestore {
         && request.resource.data.schemaVersion == 'assettrail.history-chunk.v1'
         && request.resource.data.historyId is string
         && request.resource.data.historyId == historyId
+        && request.resource.data.historyId.size() <= 160
         && request.resource.data.chunkId is string
         && request.resource.data.chunkId == chunkId
+        && request.resource.data.chunkId.size() <= 160
         && request.resource.data.kind is string
         && request.resource.data.kind in ['PERFORMANCE', 'SNAPSHOT']
         && request.resource.data.bucket is string
@@ -95,7 +261,22 @@ service cloud.firestore {
     }
 
     match /users/{userId}/analysisPreferences/primary {
-      allow read, write: if signedInAs(userId);
+      allow read, delete: if signedInAs(userId);
+      allow create, update: if signedInAs(userId)
+        && request.resource.data.keys().hasOnly(['primaryBenchmark', 'secondaryBenchmarks', 'updatedAt'])
+        && optionalNullableText(request.resource.data, 'primaryBenchmark', 500)
+        && optionalList(request.resource.data, 'secondaryBenchmarks', 10)
+        && optionalText(request.resource.data, 'updatedAt', 64);
+    }
+
+    // Server-only operational documents. A marker prevents all client access
+    // to the matching user's data while deletion runs (including old tokens).
+    match /accountErasures/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /system/{document=**} {
+      allow read, write: if false;
     }
 
     match /users/{userId}/analysisRuns/{runId} {

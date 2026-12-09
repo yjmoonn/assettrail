@@ -9,6 +9,11 @@ const appCode = [
   readFileSync("app.js", "utf8"),
   `window.__assetTrailAuthRaceTest = {
     captureCloudContext,
+    captureAccountScope,
+    accountScopeIsCurrent,
+    persist,
+    applyLoginPersistence,
+    signOutFromApp,
     cloudContextIsCurrent,
     completeCloudSignIn,
     defaultState,
@@ -88,6 +93,9 @@ const { window } = dom;
 const downloads = [];
 const writes = [];
 const remotes = new Map();
+const authPersistenceCalls = [];
+const sessionPersistence = Symbol("session");
+const trustedPersistence = Symbol("trusted");
 
 window.HTMLCanvasElement.prototype.getContext = canvasContext;
 window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -126,6 +134,9 @@ window.assetTrailFirebaseModules = {
   },
   auth: {
     getAuth: () => ({ app: "test" }),
+    browserSessionPersistence: sessionPersistence,
+    browserLocalPersistence: trustedPersistence,
+    setPersistence: async (_auth, persistence) => { authPersistenceCalls.push(persistence); },
     GoogleAuthProvider: class GoogleAuthProvider {},
     getRedirectResult: async () => null,
     onAuthStateChanged: () => () => {},
@@ -152,6 +163,19 @@ window.assetTrailFirebaseModules = {
 window.eval(appCode);
 const hooks = window.__assetTrailAuthRaceTest;
 await waitUntil(window, () => hooks.snapshot().cloudReady, "Firebase mock 초기화가 완료되지 않았습니다.");
+await waitUntil(window, () => authPersistenceCalls.length > 0, "로그인 지속 설정이 완료되지 않았습니다.");
+// Login is session-only by default; persistent login requires an explicit user choice.
+assert.equal(authPersistenceCalls.at(-1), sessionPersistence);
+const trustedDevice = window.document.querySelector("#trustedDevice");
+assert.equal(trustedDevice.checked, false);
+trustedDevice.checked = true;
+trustedDevice.dispatchEvent(new window.Event("change"));
+await hooks.applyLoginPersistence();
+assert.equal(authPersistenceCalls.at(-1), trustedPersistence);
+trustedDevice.checked = false;
+trustedDevice.dispatchEvent(new window.Event("change"));
+await hooks.applyLoginPersistence();
+assert.equal(authPersistenceCalls.at(-1), sessionPersistence);
 
 function stateWithCashAsset({ id, name, amount, savedAt, revision }) {
   const next = clone(hooks.defaultState());
@@ -288,5 +312,65 @@ assert.deepEqual(afterQueuedPushRace.state.assets.map((asset) => asset.id), ["ca
 assert.equal(writes.length, 0, "Bob의 대기 저장이 Carol 문맥으로 다시 실행되면 안 됩니다.");
 assert.equal(window.document.querySelector("#syncStatus").textContent, "클라우드와 동기화됨");
 
+// Ordinary logout immediately locks the interface and preserves local unsynced
+// data; explicit device-cache clearing is a distinct, scoped user action.
+const carolScope = hooks.captureAccountScope();
+assert.equal(hooks.accountScopeIsCurrent(carolScope), true);
+const logout = hooks.signOutFromApp();
+assert.equal(window.document.querySelector(".app").hidden, true);
+assert.equal(window.document.querySelector("#accountPrivacyLock").hidden, false);
+assert.equal(hooks.accountScopeIsCurrent(carolScope), false);
+assert.equal(await logout, true);
+assert.equal(hooks.snapshot().uid, null);
+assert.equal(hooks.snapshot().activeStorageKey, STORAGE_KEY);
+assert.equal(window.document.querySelector(".app").hidden, false);
+assert.equal(window.document.querySelector("#accountPrivacyLock").hidden, true);
+assert.ok(window.localStorage.getItem(carolKey));
+
+const deviceHistory = window.AssetTrailHistoryRepository.createMemoryHistoryAdapter();
+window.assetTrailHistoryAdapterFactory = () => deviceHistory;
+await hooks.completeCloudSignIn({ uid: "carol", email: "carol@example.com" });
+assert.ok(await deviceHistory.readActiveBundle(carolKey));
+window.localStorage.setItem(`${carolKey}:migration-backup:v9-to-v11`, "{}");
+window.localStorage.setItem(`${carolKey}:external-data-v1`, "{}");
+window.localStorage.setItem(`${carolKey}:etf-catalog-v1`, "{}");
+assert.equal(await hooks.signOutFromApp({ forgetScope: carolKey }), true);
+assert.equal(hooks.snapshot().uid, null);
+assert.equal(window.localStorage.getItem(carolKey), null);
+assert.equal(window.localStorage.getItem(`${carolKey}:migration-backup:v9-to-v11`), null);
+assert.equal(window.localStorage.getItem(`${carolKey}:external-data-v1`), null);
+assert.equal(window.localStorage.getItem(`${carolKey}:etf-catalog-v1`), null);
+assert.equal(await deviceHistory.readActiveBundle(carolKey), null);
+assert.ok(window.localStorage.getItem(ALICE_KEY));
+assert.ok(window.localStorage.getItem(BOB_KEY));
+assert.ok(window.localStorage.getItem(STORAGE_KEY));
+
+// A normally delivered local-device cleanup notification from a sibling tab
+// immediately locks an active account. The stale tab does not save or delete
+// the shared storage; the initiating tab owns the actual cleanup.
+await hooks.completeCloudSignIn({ uid: "bob", email: "bob@example.com" });
+const bobScope = hooks.captureAccountScope();
+const bobMarkerKey = `${BOB_KEY}:device-erasure-generation-v1`;
+window.localStorage.setItem(bobMarkerKey, "pending:fixture-cleanup");
+window.dispatchEvent(new window.StorageEvent("storage", {
+  storageArea: window.localStorage,
+  key: bobMarkerKey,
+  newValue: "pending:fixture-cleanup"
+}));
+assert.equal(window.document.querySelector(".app").hidden, true);
+assert.equal(window.document.querySelector("#accountPrivacyLock").hidden, false);
+assert.equal(hooks.accountScopeIsCurrent(bobScope), false);
+const bobRaw = window.localStorage.getItem(BOB_KEY);
+assert.equal(hooks.persist({ allowLocked: true }), false);
+assert.equal(window.localStorage.getItem(BOB_KEY), bobRaw);
+window.localStorage.setItem(bobMarkerKey, "done:fixture-cleanup");
+window.dispatchEvent(new window.StorageEvent("storage", {
+  storageArea: window.localStorage,
+  key: bobMarkerKey,
+  newValue: "done:fixture-cleanup"
+}));
+assert.equal(window.document.querySelector(".app").hidden, true);
+assert.ok(window.localStorage.getItem(ALICE_KEY));
+
 dom.window.close();
-console.log("cloud auth race tests passed");
+console.log("cloud auth race and device privacy tests passed");

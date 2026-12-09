@@ -1,5 +1,28 @@
 # 핸드오프 노트 - 월간 자산 점검 제품 이어가기
 
+## 2026-12-10 외부 프로젝트 운영 검증
+
+- `assettrail-public`의 Spark 환경에서 서울 Firestore, 외부 전용 규칙, Google 로그인 및 Firestore App Check 강제 적용을 확인했다. 별도 테스트 계정으로 로그인·로그아웃, 합성 자산 저장·복원, 토큰 없는 요청 차단과 임시 승인 회수까지 검증했다.
+- 다음 작업은 공개 프로젝트의 전용 HTTPS 검증 환경에서 실제 OAuth, App Check, 응답 헤더 및 두 계정 간 데이터 격리를 확인하는 것이다. 전체 계정 삭제와 운영 백업·복구는 현재 계약과 Spark 제약으로 미완료다. 외부 모집과 일반 공개는 보류한다.
+- 다른 PC에서 이어갈 때는 [외부 프로젝트 운영 검증 기록](sessions/2026-12-10-public-firebase-handoff.md)을 먼저 읽는다.
+
+## 2026-12-08 독립 외부 공개 준비
+
+- 기존 개인용 Pages/Firebase는 건드리지 않고 외부 서비스용 별도 프로젝트·전용 HTTPS 출처 준비 및 초대 시험 운영을 선택했다. 운영 증거 없이는 공개용 산출물을 만들지 않는 게이트를 추가했다.
+- 실제 공개 시장 자료 생성(12/8 16:57 KST, 국내 4,329, 미국 24/24, 환율·품질 통과), Node 22 전체 테스트, 독립 Hosting HTTP 보안 헤더, 실제 Web SDK로 로컬 Auth/Firestore/Functions에 합성 계정 저장·복구·삭제·격리를 검증했다.
+- Firebase SDK 12.19.0 자체 호스팅·해시 검사, 외부 App Check 셋업 및 서버 확인, 서버 초대 정책, 워크플로 YAML 오류 수정과 필수 테스트를 추가했다.
+- 실제 운영 Firebase 관리자 연결, Google OAuth/App Check, 보존·백업·비용·지원 연락처·HTTPS 구성 검증은 남아 있다. 세부 순서: [PUBLIC_RELEASE_PLAN.md](PUBLIC_RELEASE_PLAN.md), 기록: `docs/sessions/2026-12-08-independent-public-release.md`.
+
+
+## 2026-12-08 외부 사용자 공개 P0 보안 보완
+
+- 감사 `main` 2e8655f 기반 별도 `dev-security-p0` 브랜치. 계정 전환 시 화면·UI·동기화 작업을 잠그고 인증 범위를 확인한다. 세션 로그인 기본값, 신뢰 기기 선택, 사용하지 않는 15분 이후 재인증 잠금, 명시적인 기기 데이터 정리를 추가했다.
+- 최근 재인증 및 계정 확인을 요구하는 서버 계정 삭제와 실패 재시도·본인 데이터 정리, 사용자별/전체 가격 요청 한도, 입력 구조 제한과 삭제 중 데이터 접근 차단을 구현했다. 앱의 개인정보 안내 초안과 AI 내보내기 가명·동의 및 편집 가능한 매매일지 복사 미리보기를 추가했다.
+- CSP 메타·referrer 정책 및 자체 호스팅 폰트, Actions SHA 고정·필수 의존성 감사·Functions Dependabot과 Python 해시 잠금을 적용했다. npm High/Critical 감사 항목은 두 잠금 파일 모두 0건이며 PIP 잠금 감사에서 알려진 항목은 0건이었다(보안 보증 아님).
+- 운영 Firebase 관리 인증이 없어 실제 규칙·Functions·IAM·App Check·백업·TTL·가격 공급자 운영 호환성은 미검증이다. GitHub Pages의 운영 헤더 문제와 운영 연락처·보유/파기 정책도 남아 있다. 신규 Functions/Rules와 UI의 배포 순서는 [공개 전 확인표](SECURITY_RELEASE_CHECKLIST.md), [백엔드 계약](BACKEND_SECURITY_CONTRACT.md)을 따른다. 검증 환경 외 실제 계정/데이터 및 운영 설정을 변경하지 않는다.
+- 격리 테스트와 감사 결과의 상세 기록: `docs/sessions/2026-12-08-security-p0.md`.
+
+
 ## 2026-12-07 조회 히스토리 월별 접이식 표시
 
 - 조회 히스토리의 차트와 요약은 선택 기간 전체 기록을 유지하고, 상세 표만 월별 접이식 목록으로 바꿨다. 최신 월을 기본으로 펼치고 과거 월은 요약으로 표시한다.

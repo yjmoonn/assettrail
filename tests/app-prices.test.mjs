@@ -712,7 +712,9 @@ async function runSnapshotGuardScenario({ assets, priceData, failPrices = false 
   scenarioWindow.eval(appCode);
   await waitUntil(
     scenarioWindow,
-    () => !["가격 확인중"].includes(scenarioWindow.document.querySelector("#priceStatus").textContent),
+    // The initial "가격 대기" label is not a completed price load. Clicking
+    // before bootstrap starts can race two requests and cancel the first.
+    () => !["가격 대기", "가격 확인중"].includes(scenarioWindow.document.querySelector("#priceStatus").textContent),
     "가격표 초기화가 완료되지 않았습니다."
   );
   scenarioWindow.document.querySelector("#snapshotBtn").click();

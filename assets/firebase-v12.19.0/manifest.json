@@ -1,0 +1,40 @@
+{
+  "package": "firebase",
+  "version": "12.19.0",
+  "npmTarballIntegrity": "sha512-kwXCLcI0ly2lkwygkbuRx6SsX3DSO96355YrWh9SWZ5ncsxK/y5cirn3sY6nZVSiBVE++2nL6Hchzu1EB8uohQ==",
+  "upstreamCommit": "9045b759b70e9d19b8cf007d69d988893d845a1e",
+  "licenseSource": "https://raw.githubusercontent.com/firebase/firebase-js-sdk/9045b759b70e9d19b8cf007d69d988893d845a1e/LICENSE",
+  "licenseSha256": "065e45b5674f9bf76670496e5472611b3fbd87fbeaf99336725430a9909cb687",
+  "licenses": [
+    "Apache-2.0",
+    "BSD-3-Clause"
+  ],
+  "transformation": "Localize static Firebase module imports; omit source-map references; add modification notice. Original implementation otherwise preserved.",
+  "files": {
+    "firebase-app.js": {
+      "upstreamSha256": "39a50952b5def557337b2290069c7d7371f3515ad46c44a43b9c520f734d8d14",
+      "vendoredSha256": "155fb039bf15ccc01596e4c452e47828e5181c89a18ad23cfc7305005c7aaa6a",
+      "bytes": 106703
+    },
+    "firebase-app-check.js": {
+      "upstreamSha256": "8f70ce174e025449bc73185dff619e9c9472b126fb0c242027e4c4b18ddb2ba4",
+      "vendoredSha256": "f9da749124fb1923d90788fd7cce8f6033c7f5f12dcef94fd5cd9757d24c7af9",
+      "bytes": 26420
+    },
+    "firebase-auth.js": {
+      "upstreamSha256": "59f60ce3adcb4c85a5260e963fd14134eec088de5b18ddfb9e95771c72f65264",
+      "vendoredSha256": "5883d77b41df02633de1a96bbec3cc497b730536f54585c8a537c0cdfade1df4",
+      "bytes": 157216
+    },
+    "firebase-firestore.js": {
+      "upstreamSha256": "86cfce95e3b598a2c0188a06b98fa1adc0cdb378bfc0a5ea207dd7627f7e7460",
+      "vendoredSha256": "ef00dd82564a54e20a8923bb7e203f749de7cb82784c1beb62896654051d3a15",
+      "bytes": 685081
+    },
+    "firebase-functions.js": {
+      "upstreamSha256": "06f2fa51c1972404628bcb24eece2f2025709b7e729ded2385428080adfc8638",
+      "vendoredSha256": "0a683c43707ab58d4328c47173bab7fbce6d4960429ac9ada4c168327612fc04",
+      "bytes": 15659
+    }
+  }
+}

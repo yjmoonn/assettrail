@@ -7,6 +7,8 @@ import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-tes
 import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { manifest, syntheticState, syntheticUser } from './delayed-fx-fixture.mjs';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+// Use the exact self-hosted SDK checked by vendor-firebase-sdk.mjs.
+const firebaseSdkPath = '/assets/firebase-v12.19.0/';
 if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Firestore Emulator is required');
 const projectId = 'demo-assettrail-fx';
 const [host, port] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
@@ -28,8 +30,8 @@ const context = await browser.newContext({ timezoneId: 'Asia/Seoul' });
 const errors = [], dialogs = [], external = [];
 const timeout = setTimeout(() => { console.error('Browser integration timed out'); process.exit(1); }, 90000);
 const bootstrap = `
-import * as app from '/sdk/firebase-app.js';
-import * as firestore from '/sdk/firebase-firestore.js';
+import * as app from '${firebaseSdkPath}firebase-app.js';
+import * as firestore from '${firebaseSdkPath}firebase-firestore.js';
 window.firebaseConfig = { apiKey: 'test-only', projectId: '${projectId}', authDomain: 'localhost', appId: 'test-only' };
 window.assetTrailCloudPushDelayMs = 10;
 window.assetTrailFirebaseModules = {
@@ -55,11 +57,10 @@ const routeHandler = async route => {
  if (path === '/firebase-config.js') return route.fulfill({ body: '', contentType: 'text/javascript' });
  if (path === '/__bootstrap.js') return route.fulfill({ body: bootstrap, contentType: 'text/javascript' });
  let file = path === '/' ? 'index.html' : path.slice(1);
- if (path.startsWith('/sdk/')) file = `node_modules/firebase/${path.split('/').at(-1)}`;
  try {
   let body = readFileSync(resolve(file));
   if (file.endsWith('.js')) {
-   body = body.toString().replaceAll('https://www.gstatic.com/firebasejs/12.13.0/', '/sdk/');
+   body = body.toString();
    if (file === 'app.js') body = `await import('/__bootstrap.js');\n${body}\nwindow.browserFx = {
      ready: () => Boolean(cloud.docRef && historyStorage.ready && priceBook.loaded && !cloudPushInFlight),
      snapshots: () => JSON.parse(JSON.stringify(state.snapshots)), events: () => JSON.stringify(state.events),
@@ -69,7 +70,7 @@ const routeHandler = async route => {
      history: () => { setActiveView('JOURNAL'); renderHistory(); }
    };`;
   }
-  return route.fulfill({ body, contentType: file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/html' });
+  return route.fulfill({ body, contentType: file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.woff2') ? 'font/woff2' : 'text/html' });
  } catch { console.log('test missing asset', path); return route.fulfill({ status: 404, body: '' }); }
 };
 await context.route('**/*', routeHandler);

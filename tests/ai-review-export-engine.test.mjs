@@ -237,7 +237,7 @@ assert.equal(
 assert.deepEqual(reviewPackage.analysisPrompt, engine.getFixedPrompt());
 assert.match(reviewPackage.analysisPrompt.instructions.join(" "), /JSON 경로/);
 assert.match(reviewPackage.analysisPrompt.instructions.join(" "), /매수나 매도/);
-assert.match(reviewPackage.analysisPrompt.instructions.join(" "), /accountName은 저장 당시 사용자가 입력한 계좌명/);
+assert.match(reviewPackage.analysisPrompt.instructions.join(" "), /accountName은 저장 당시 계좌를 구분하는 표시 이름 또는 내보내기 시 생성한 가명/);
 assert.match(reviewPackage.analysisPrompt.instructions.join(" "), /GENERAL, ISA, PENSION/);
 assert.match(reviewPackage.analysisPrompt.instructions.join(" "), /positionKey/);
 assert.equal(engine.validateReviewPackage(reviewPackage).ok, true);

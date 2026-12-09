@@ -6,17 +6,26 @@
     "rules": "firestore.rules"
   },
   "hosting": {
-    "public": ".",
+    "target": "assettrail-isolated-disabled",
+    "public": "dist/hosting-disabled",
     "ignore": [
-      "firebase.json",
-      "firestore.rules",
-      ".firebase/**",
-      ".git/**",
-      ".github/**",
-      ".gitignore",
-      ".firebaserc",
       "**/.*",
       "**/node_modules/**"
+    ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          {"key": "Content-Security-Policy", "value": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'"},
+          {"key": "X-Frame-Options", "value": "DENY"},
+          {"key": "X-Content-Type-Options", "value": "nosniff"},
+          {"key": "Referrer-Policy", "value": "no-referrer"},
+          {"key": "Strict-Transport-Security", "value": "max-age=31536000"},
+          {"key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups"},
+          {"key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=()"},
+          {"key": "Cache-Control", "value": "no-store"}
+        ]
+      }
     ]
   }
 }
