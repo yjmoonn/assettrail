@@ -166,12 +166,34 @@ assert.match(window.document.querySelector("#historyRows").textContent, /과거 
 assert.match(window.document.querySelector("#appNotice").textContent, /복원 대기 1일/);
 assert.match(window.document.querySelector("#appNotice details").textContent, /005930 종가 누락 또는 오류 · 1일2026-11-26/);
 
-// Retry an older gap after a newer manual save and keep already restored points stable.
-now = "2026-12-01T08:30:00Z";
+// Same Seoul day: replace the value and timestamp without breaking links.
+const firstDay = saved().at(-1);
+const beforeCount = saved().length;
+now = "2026-11-30T14:59:59Z";
+currentPrices.prices.KRX["005930"].close = 2100;
+window.document.querySelector("#snapshotNote").value = "마감 점검";
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+assert.equal(saved().length, beforeCount);
+assert.equal(saved().at(-1).id, firstDay.id);
+assert.equal(saved().at(-1).total, firstDay.total + 200);
+assert.equal(saved().at(-1).createdAt, "2026-11-30T14:59:59.000Z");
+assert.match(window.document.querySelector("#appNotice").textContent, /갱신했습니다/);
+button.click();
+await waitFor(() => !api.busy());
+assert.equal(saved().at(-1).note, "마감 점검");
+assert.equal(saved().length, beforeCount);
+currentPrices.prices.KRX["005930"].close = 2000;
+
+// Midnight in Seoul creates a different day, even though UTC has not changed.
+now = "2026-11-30T15:00:00Z";
 historyPayload.prices["KRX:005930"]["2026-11-26"] = 1040;
 button.click();
 await waitFor(() => !api.busy());
-assert.equal(requested[1].startDate, "2026-11-26");
+assert.equal(requested.at(-1).startDate, "2026-11-26");
+assert.notEqual(saved().at(-1).id, firstDay.id);
+assert.equal(saved().length, beforeCount + 2); // New day and one recovered gap.
 assert.equal(restored("26").total, 2 * 1040 + 12 * 1320 + 7500);
 assert.equal(saved().filter((entry) => entry.id.startsWith("daily-close-")).length, 6);
 assert.doesNotMatch(window.document.querySelector("#appNotice").textContent, /복원 대기/);
@@ -257,7 +279,7 @@ assert.match(window.document.querySelector("#appNotice").textContent, /복원 �
 const previouslyRestored = ["2026-09-30", "2026-11-10"].map((date) => getOldSnapshot(date));
 
 // Retrying on the same day should request from the remaining gap, preserve
-// successful past records, and add a distinct manual observation as usual.
+// successful past records, and update the existing manual observation.
 oldCloses["2026-10-15"] = originalCloses["2026-10-15"];
 button.click();
 await waitFor(() => !api.busy());
@@ -270,14 +292,20 @@ assertOriginalSnapshotsUnchanged();
 assert.doesNotMatch(window.document.querySelector("#appNotice").textContent, /복원 대기/);
 
 const completeBefore = saved();
+window.document.querySelector("#snapshotNote").value = "오늘 최신 기록";
 button.click();
 await waitFor(() => !api.busy());
 assert.deepEqual(alerts, []);
 assert.equal(oldRequests.length, 2, "No historical API call when dates are already occupied");
 const completeAfter = saved();
-assert.equal(completeAfter.length, completeBefore.length + 1, "A repeated manual save remains a separate record");
+assert.equal(completeAfter.length, completeBefore.length, "A repeated manual save updates the same day");
 assertOriginalSnapshotsUnchanged();
-for (const previous of completeBefore) assert.deepEqual(completeAfter.find((entry) => entry.id === previous.id), previous);
+assert.equal(completeAfter.at(-1).id, completeBefore.at(-1).id);
+assert.equal(completeAfter.at(-1).note, "오늘 최신 기록");
+assert.deepEqual(completeAfter.slice(0, -1), completeBefore.slice(0, -1));
+window.document.querySelector("#appNotice button").click();
+await waitFor(() => window.document.querySelector("#appNotice").hidden);
+assert.deepEqual(saved(), completeBefore);
 
 // The old manual total alone does not establish historical holdings before
 // the ledger baseline. Leave the unverifiable pre-ledger gap pending, but use

@@ -7806,6 +7806,12 @@ function showRestoreReasons(result) {
   els.appNotice.append(details);
 }
 
+function dailyQuickSnapshot(day) {
+  return state.snapshots.filter((item) => item.source === "QUICK_SNAPSHOT"
+    && !restoredSnapshotDate(item) && seoulSnapshotDate(item.createdAt) === day)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))[0];
+}
+
 async function restoreMissingSnapshots(today, stillCurrent) {
   const directSnapshots = state.snapshots.filter((snapshot) => !restoredSnapshotDate(snapshot))
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
@@ -7841,7 +7847,7 @@ async function restoreMissingSnapshots(today, stillCurrent) {
     while (startDate < today && occupiedDates.has(startDate)) startDate = shiftSnapshotDate(startDate, 1);
     if (startDate >= today) return result;
   }
-  const available = IMPORT_LIMITS.snapshots - state.snapshots.length - 1;
+  const available = IMPORT_LIMITS.snapshots - state.snapshots.length - (dailyQuickSnapshot(today) ? 0 : 1);
   const endDate = shiftSnapshotDate(today, -1);
   const changeDates = new Set(state.events.flatMap((event) => [event.tradeDate, event.settlementDate, event.auditDate]));
   changeDates.add(state.ledgerMeta?.baselineDate);
@@ -10770,8 +10776,17 @@ function filteredHistorySnapshots() {
   const start = range === "30D" ? shiftSnapshotDate(today, -30)
     : range === "90D" ? shiftSnapshotDate(today, -90)
       : range === "YTD" ? `${today.slice(0, 4)}-01-01` : "";
-  return state.snapshots.filter((snapshot) => !start || seoulSnapshotDate(snapshot.createdAt) >= start)
-    .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
+  // Keep old saves and monthly review notes intact. Chart, summaries and
+  // detail rows all use the last observation of each Seoul calendar day.
+  const daily = new Map();
+  for (const snapshot of state.snapshots) {
+    const day = seoulSnapshotDate(snapshot.createdAt);
+    if (start && day < start) continue;
+    const previous = daily.get(day);
+    if (!previous || snapshot.createdAt > previous.createdAt
+        || (snapshot.createdAt === previous.createdAt && snapshot.id > previous.id)) daily.set(day, snapshot);
+  }
+  return [...daily.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 function renderHistorySummary(snapshots = state.snapshots) {
@@ -10793,7 +10808,7 @@ function renderHistorySummary(snapshots = state.snapshots) {
   const low = Math.min(...totals);
   const change = latest - first;
   const items = [
-    ["기록 수", `${snapshots.length}회`, uiState.historyRange === "ALL" ? "저장된 조회 시점" : "선택 기간 기준", ""],
+    ["기록 수", `${snapshots.length}회`, "날짜별 최신 기록", ""],
     ["최고 총자산", money(high), "조회 기록 기준", ""],
     ["최저 총자산", money(low), "조회 기록 기준", ""],
     ["누적 변화", snapshots.length > 1 ? `${change > 0 ? "+" : ""}${money(change)}` : "—", snapshots.length > 1 ? (first ? percent(deltaRate(latest, first)) : "기준 총자산 0원 · 변동률 계산 불가") : "비교 기록 없음", change > 0 ? "positive" : change < 0 ? "negative" : ""]
@@ -13763,8 +13778,8 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       els.dashboardNextReviewDate?.focus();
       return false;
     }
-    const reviewBeforePriceRefresh = monthlyReview ? currentMonthlyReview() : null;
-    if (!reviewBeforePriceRefresh && state.snapshots.length >= IMPORT_LIMITS.snapshots) {
+    const recordBeforePriceRefresh = monthlyReview ? currentMonthlyReview() : dailyQuickSnapshot(seoulSnapshotDate());
+    if (!recordBeforePriceRefresh && state.snapshots.length >= IMPORT_LIMITS.snapshots) {
       alert(`조회 기록은 최대 ${IMPORT_LIMITS.snapshots.toLocaleString("ko-KR")}개까지 저장할 수 있습니다. 기존 기록을 내보낸 뒤 불필요한 조회 기록을 정리하세요.`);
       return false;
     }
@@ -13844,8 +13859,8 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       return false;
     }
 
-    const existingMonthlyReview = monthlyReview ? currentMonthlyReview() : null;
-    if (!existingMonthlyReview && state.snapshots.length >= IMPORT_LIMITS.snapshots) {
+    const existingRecord = monthlyReview ? currentMonthlyReview() : dailyQuickSnapshot(today);
+    if (!existingRecord && state.snapshots.length >= IMPORT_LIMITS.snapshots) {
       alert(`조회 기록은 최대 ${IMPORT_LIMITS.snapshots.toLocaleString("ko-KR")}개까지 저장할 수 있습니다. 기존 기록을 내보낸 뒤 불필요한 조회 기록을 정리하세요.`);
       return false;
     }
@@ -13859,10 +13874,10 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
     const previousSnapshots = state.snapshots.map(normalizeSnapshot);
     const previousPerformanceObservations = state.performanceObservations.map(normalizePerformanceObservation);
     const snapshot = {
-      id: existingMonthlyReview?.id || uid(),
+      id: existingRecord?.id || uid(),
       createdAt: new Date().toISOString(),
       total: totalAssets(),
-      note: snapshotNote,
+      note: monthlyReview ? snapshotNote : (snapshotNote || existingRecord?.note || ""),
       source: monthlyReview ? "MONTHLY_REVIEW" : "QUICK_SNAPSHOT",
       nextReviewAt,
       qualityIssues: [...(restored?.pending ? [`${RESTORE_PENDING_PREFIX}${restored.pending}`] : []),
@@ -13882,12 +13897,13 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       alert("종목별 평가내역이 조회 기록의 안전한 저장 크기를 초과해 저장하지 않았습니다. 자산 수를 줄이거나 별도 전체 JSON 백업을 사용하세요.");
       return false;
     }
-    if (existingMonthlyReview) {
-      const index = state.snapshots.findIndex((item) => item.id === existingMonthlyReview.id);
-      if (index >= 0) state.snapshots[index] = normalizeSnapshot(snapshot, index);
+    if (existingRecord) {
+      const index = state.snapshots.findIndex((item) => item.id === existingRecord.id);
+      state.snapshots[index] = normalizeSnapshot(snapshot, index);
     } else {
-      state.snapshots.push(...(restored?.snapshots || []), normalizeSnapshot(snapshot));
+      state.snapshots.push(normalizeSnapshot(snapshot));
     }
+    if (restored?.snapshots.length) state.snapshots.push(...restored.snapshots);
     sortSnapshotsCanonical();
     refreshPerformanceObservation({
       source: monthlyReview ? "MONTHLY_REVIEW" : "USER_SNAPSHOT",
@@ -13927,8 +13943,8 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
     if (monthlyReview && els.dashboardMonthlyConclusion) els.dashboardMonthlyConclusion.value = snapshotNote;
     render();
     const successMessage = monthlyReview
-      ? `이번 달 자산 점검을 ${existingMonthlyReview ? "업데이트" : "저장"}했습니다.`
-      : ["조회 기록을 저장했습니다.",
+      ? `이번 달 자산 점검을 ${existingRecord ? "업데이트" : "저장"}했습니다.`
+      : [existingRecord ? "오늘의 조회 기록을 최신 정보로 갱신했습니다." : "조회 기록을 저장했습니다.",
           restored?.snapshots.length ? `빠진 ${restored.snapshots.length}일을 과거 종가로 복원했습니다.` : "",
           restored?.skipped ? `복원 대기 ${restored.skipped}일은 다음 저장 때 다시 확인합니다.${restored.reasons.has("시장 가격 조회에 로그인 필요") ? " 시장 종가는 로그인 후 조회할 수 있습니다." : ""}` : ""
         ].filter(Boolean).join(" ");
