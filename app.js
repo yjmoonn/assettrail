@@ -900,23 +900,51 @@ function loadState(storageKey = activeStorageKey) {
   }
 }
 
-function persist() {
+function historyFailureDetail(stage, error) {
+  const code = typeof error?.code === "string" && /^[A-Z_]{3,64}$/.test(error.code)
+    ? error.code : (/^[A-Za-z]+Error$/.test(error?.name) ? error.name : "UNKNOWN");
+  const reason = {
+    QuotaExceededError: "이 사이트의 저장 한도에 도달했습니다. 기기 여유 공간과 브라우저 저장 한도를 확인하세요.",
+    SecurityError: "브라우저가 저장소 접근을 차단했습니다. 사이트 데이터 권한을 확인하세요.",
+    NotAllowedError: "브라우저에서 저장 권한을 허용해 주세요.",
+    AbortError: "저장 작업이 중단됐습니다. 다른 탭을 닫고 다시 열어 주세요.",
+    InvalidStateError: "저장소 연결이 끊겼습니다. 페이지를 다시 열어 주세요.",
+    TransactionInactiveError: "저장 작업이 완료되기 전에 연결이 종료됐습니다.",
+    DataCloneError: "기록에 저장할 수 없는 형식의 값이 있습니다.",
+    DUPLICATE_SNAPSHOT_ID: "조회 기록의 식별자가 중복됐습니다.",
+    DUPLICATE_PERFORMANCE_DATE: "같은 날짜에 성과 평가점이 여러 개 있습니다.",
+    DUPLICATE_PERFORMANCE_ID: "성과 평가점의 식별자가 중복됐습니다.",
+    SNAPSHOT_ITEM_TOO_LARGE: "조회 기록 한 건이 저장 크기 한도를 초과했습니다.",
+    SNAPSHOT_LIMIT_EXCEEDED: "조회 기록 10,000건 한도를 초과했습니다.",
+    HISTORY_READBACK: "기록을 다시 읽었을 때 저장한 내용과 일치하지 않았습니다.",
+    HISTORY_ACTIVATION: "저장한 기록으로 전환하지 못했습니다.",
+    HISTORY_POINTER: "기기에서 새 기록의 위치를 확인하지 못했습니다."
+  }[code] || (code.includes("MISMATCH") ? "저장된 기록의 무결성 검증에 실패했습니다." : "작업을 완료하지 못했습니다. 아래 오류 코드를 확인하세요.");
+  return `${stage} · ${reason} (${code})`;
+}
+
+function persist(deferRestoration = null) {
   if (storageWritesBlocked || historyStorage.blocked) {
     reportStorageFailure("기존 로컬 데이터를 보호하기 위해 자동 저장을 중단했습니다. 올바른 백업 파일을 가져오거나 클라우드 데이터를 다시 불러오세요.");
     return false;
   }
   try {
+    historyStorage.failure = null;
     localStorage.setItem(activeStorageKey, JSON.stringify(localPrimarySafeState()));
     if (historyStorage.fallback) {
       rememberSavedHistory();
       historyStorage.savedFingerprint = historyProbeFingerprint();
       historyStorage.queuedFingerprint = historyStorage.savedFingerprint;
     }
-    queueHistoryPersistence();
+    queueHistoryPersistence(deferRestoration);
     return true;
   } catch (error) {
     console.error(error);
-    reportStorageFailure("변경 내용을 이 기기에 저장하지 못했습니다. 브라우저 저장 권한 또는 남은 공간을 확인하고 데이터를 내보내세요.");
+    if (historyStorage.fallback && error?.name === "QuotaExceededError" && deferRestoration?.()) {
+      return persist();
+    }
+    historyStorage.failure = historyFailureDetail("기기 기본 데이터 저장(localStorage)", error);
+    reportStorageFailure("변경 내용을 이 기기에 저장하지 못했습니다. " + historyStorage.failure);
     return false;
   }
 }
@@ -1256,8 +1284,8 @@ function historyMetaFromManifest(manifest) {
 }
 
 function localPrimarySafeState(source = state, manifest = historyStorage.manifest) {
-  const portable = storageSafeState(source);
-  if (historyStorage.fallback || !manifest) return portable;
+  if (historyStorage.fallback || !manifest) return storageSafeState(source);
+  const portable = storageSafeState({ ...source, snapshots: [], performanceObservations: [] });
   const { snapshots, performanceObservations, ...core } = portable;
   return {
     ...core,
@@ -1329,15 +1357,21 @@ async function stageAndActivateLocalHistory(flat, scope, options = {}) {
     historyId: options.historyId || historyGenerationId(),
     updatedAt: options.updatedAt || new Date().toISOString()
   });
+  options.onStage?.("장기 기록 쓰기(IndexedDB)");
   await adapter.writeBundle(scope, bundle);
+  options.onStage?.("장기 기록 다시 읽기(IndexedDB)");
   const verified = await adapter.readBundle(scope, bundle.manifest.historyId);
-  if (!verified || !repository.validateHistoryBundle(verified).ok) {
-    throw new Error("히스토리 세대를 다시 읽어 검증하지 못했습니다.");
+  const validation = verified && repository.validateHistoryBundle(verified);
+  if (!validation?.ok || verified.manifest.contentFingerprint !== bundle.manifest.contentFingerprint) {
+    throw Object.assign(new Error("히스토리 세대를 다시 읽어 검증하지 못했습니다."), {
+      code: validation?.errors?.[0]?.code || "HISTORY_READBACK"
+    });
   }
+  options.onStage?.("장기 기록 전환(IndexedDB)");
   await adapter.setActiveHistoryId(scope, bundle.manifest.historyId);
   const active = await adapter.readActiveBundle(scope);
   if (!active || active.manifest.contentFingerprint !== bundle.manifest.contentFingerprint) {
-    throw new Error("검증된 히스토리 세대를 활성화하지 못했습니다.");
+    throw Object.assign(new Error("검증된 히스토리 세대를 활성화하지 못했습니다."), { code: "HISTORY_ACTIVATION" });
   }
   return active;
 }
@@ -1457,7 +1491,7 @@ async function initializeLocalHistoryStorage(loadResult = initialStateLoad, scop
   }
 }
 
-function queueHistoryPersistence() {
+function queueHistoryPersistence(deferRestoration = null) {
   if (!historyStorage.ready || historyStorage.blocked || historyStorage.fallback || !historyStorage.adapter) {
     return historyStorage.pending;
   }
@@ -1465,14 +1499,15 @@ function queueHistoryPersistence() {
   if (!repository) return historyStorage.pending;
   const runtime = historyStorage;
   const scope = activeStorageKey;
-  const flat = historyFlatState();
+  let flat = historyFlatState();
   let fingerprint;
   try {
     fingerprint = historyProbeFingerprint(flat);
   } catch (error) {
     console.error(error);
     historyStorage.blocked = true;
-    reportStorageFailure("히스토리 무결성 계산에 실패해 기록 저장을 중단했습니다.");
+    historyStorage.failure = historyFailureDetail("기록 무결성 계산", error);
+    reportStorageFailure(historyStorage.failure);
     return historyStorage.pending;
   }
   if (!fingerprint || fingerprint === historyStorage.queuedFingerprint) return historyStorage.pending;
@@ -1480,18 +1515,40 @@ function queueHistoryPersistence() {
   const generationId = historyGenerationId();
   const adapter = runtime.adapter;
   let previousHistoryId = null;
-  let previousPrimaryRaw = null;
+  let previousPrimaryRaw;
+  let primaryWritten = false;
+  let stage = "기존 기록 위치 읽기(localStorage)";
   historyStorage.pending = historyStorage.pending.then(async () => {
     if (historyStorage !== runtime || historyStorage.blocked || scope !== activeStorageKey || historyStorage.scope !== scope) return;
     if (!adapter) throw new Error("히스토리 저장소 연결이 없습니다.");
     previousHistoryId = runtime.manifest?.historyId || null;
     previousPrimaryRaw = localStorage.getItem(scope);
-    const bundle = await stageAndActivateLocalHistory(flat, scope, { historyId: generationId, adapter });
+    stage = "장기 기록 묶음 생성";
+    const options = { historyId: generationId, adapter, onStage: (value) => { stage = value; } };
+    let bundle;
+    try {
+      bundle = await stageAndActivateLocalHistory(flat, scope, options);
+    } catch (error) {
+      // Only a failed atomic write can be retried before activation. Never
+      // drop committed history or retry a verification/permission failure.
+      if (error?.name !== "QuotaExceededError" || stage !== "장기 기록 쓰기(IndexedDB)"
+          || historyStorage !== runtime || runtime.blocked || activeStorageKey !== scope
+          || runtime.queuedFingerprint !== fingerprint || !deferRestoration
+          || historyProbeFingerprint() !== fingerprint || !deferRestoration()) throw error;
+      stage = "복원 보류 후 장기 기록 묶음 생성";
+      flat = historyFlatState();
+      runtime.queuedFingerprint = historyProbeFingerprint(flat);
+      bundle = await stageAndActivateLocalHistory(flat, scope, options);
+    }
     if (historyStorage !== runtime || scope !== activeStorageKey || historyStorage.scope !== scope) return;
     if (historyStorage.blocked) return;
+    stage = "새 기록 위치 저장(localStorage)";
     const primaryRaw = JSON.stringify(localPrimarySafeState(state, bundle.manifest));
     localStorage.setItem(scope, primaryRaw);
-    if (localStorage.getItem(scope) !== primaryRaw) throw new Error("히스토리 포인터 저장 검증에 실패했습니다.");
+    primaryWritten = true;
+    if (localStorage.getItem(scope) !== primaryRaw) {
+      throw Object.assign(new Error("히스토리 포인터 저장 검증에 실패했습니다."), { code: "HISTORY_POINTER" });
+    }
     historyStorage.manifest = bundle.manifest;
     historyStorage.savedFingerprint = bundle.manifest.contentFingerprint;
     rememberSavedHistory(flat);
@@ -1505,17 +1562,25 @@ function queueHistoryPersistence() {
   }).catch(async (error) => {
     console.error(error);
     if (historyStorage === runtime && scope === activeStorageKey && historyStorage.scope === scope) {
-      if (adapter && previousHistoryId) {
-        try {
+      runtime.failure = historyFailureDetail(stage, error);
+      runtime.blocked = true;
+      // A failed read is not evidence of an empty store. Never remove the
+      // original pointer unless this attempt actually wrote a replacement.
+      try {
+        if (primaryWritten) {
+          if (previousPrimaryRaw === null) localStorage.removeItem(scope);
+          else localStorage.setItem(scope, previousPrimaryRaw);
+        }
+        if (previousHistoryId && await adapter.getActiveHistoryId(scope) === generationId) {
           await adapter.setActiveHistoryId(scope, previousHistoryId);
-        } catch {}
+        }
+        if (previousHistoryId && generationId !== previousHistoryId && previousPrimaryRaw !== undefined) {
+          await adapter.deleteBundle(scope, generationId);
+        }
+      } catch {
+        runtime.failure += " 이전 기록 복구 또는 임시 기록 정리를 확인하지 못했습니다.";
       }
       if (historyStorage !== runtime || scope !== activeStorageKey || historyStorage.scope !== scope) return;
-      try {
-        if (previousPrimaryRaw === null) localStorage.removeItem(scope);
-        else localStorage.setItem(scope, previousPrimaryRaw);
-      } catch {}
-      historyStorage.blocked = true;
       historyStorage.queuedFingerprint = historyStorage.savedFingerprint;
       restoreSavedHistoryState();
       reportStorageFailure("장기 기록을 저장하지 못했습니다. 기존 세대는 보존했으며 새 기록 저장과 클라우드 동기화를 중단했습니다.");
@@ -6562,11 +6627,12 @@ function renderAllViews() {
   persist();
 }
 
-function render(syncCloud = true) {
+function render(syncCloud = true, saveChanges = true) {
   renderFxValuationNotice();
   markAllViewsDirty();
   renderView(uiState.activeView);
   setActiveView(uiState.activeView, { scroll: false });
+  if (!saveChanges) return false;
   const persisted = persist();
   if (persisted && syncCloud && cloud.docRef) {
     scheduleCloudPush();
@@ -13676,7 +13742,7 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
 
   try {
     if (historyStorage.blocked) {
-      alert("장기 기록 저장소를 확인하지 못해 새 기록을 저장할 수 없습니다. IndexedDB 권한·저장 공간을 확인하거나 이전 전체 JSON 백업을 사용하세요.");
+      alert(historyStorage.failure || "장기 기록 저장소를 확인하지 못해 새 기록을 저장할 수 없습니다. IndexedDB 권한·저장 공간을 확인하거나 이전 전체 JSON 백업을 사용하세요.");
       return false;
     }
     if (!state.assets.length) {
@@ -13704,6 +13770,7 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
     }
 
     const saveContext = {
+      runtime: historyStorage,
       authGeneration: cloud.authGeneration,
       economicStateFingerprint: snapshotSaveEconomicStateFingerprint(),
       storageKey: activeStorageKey
@@ -13826,10 +13893,34 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       source: monthlyReview ? "MONTHLY_REVIEW" : "USER_SNAPSHOT",
       snapshotId: snapshot.id
     });
-    if (!persist() || !await flushHistoryPersistence()) {
+    const restoreCount = restored?.snapshots.length || 0;
+    function deferRestoration() {
+      if (!sameAccount() || !restoreCount || !restored.snapshots.length) return false;
+      const pendingIds = new Set(restored.snapshots.map((item) => item.id));
+      state.snapshots = state.snapshots.filter((item) => !pendingIds.has(item.id));
+      for (const item of restored.snapshots) {
+        const date = restoredSnapshotDate(item);
+        recordRestoreGap(restored, "기기 저장 공간 부족으로 복원 보류", date);
+        if (date < restored.pending) restored.pending = date;
+      }
+      restored.snapshots = [];
+      const direct = state.snapshots.find((item) => item.id === snapshot.id);
+      direct.qualityIssues = [RESTORE_PENDING_PREFIX + restored.pending,
+        ...direct.qualityIssues.filter((issue) => !issue.startsWith(RESTORE_PENDING_PREFIX))].slice(0, 20);
+      return true;
+    }
+    const saved = persist(restoreCount ? deferRestoration : null) && await flushHistoryPersistence();
+    if (!sameAccount() || historyStorage !== saveContext.runtime) {
+      alert("저장 중 계정이 변경됐습니다. 원래 계정의 조회 기록을 확인하세요.");
+      return false;
+    }
+    if (!saved) {
+      const detail = historyStorage.failure || "기존 데이터 보호를 위해 저장이 중단됐습니다.";
       restoreSavedHistoryState();
-      render(false);
-      alert("장기 기록을 저장하지 못해 이번 변경을 화면에서도 되돌렸습니다. IndexedDB 권한·저장 공간을 확인하거나 이전 전체 JSON 백업을 사용하세요.");
+      render(false, false);
+      const message = `조회 기록을 저장하지 못해 이번 변경을 화면에서 되돌렸습니다.\n${detail}\n복원 시도 ${restoreCount}일 · 기존 조회 기록 ${state.snapshots.length}건\n사이트 데이터를 삭제하지 말고 전체 JSON 백업을 보관하세요.`;
+      reportStorageFailure(message);
+      alert(message);
       return false;
     }
     if (els.snapshotNote) els.snapshotNote.value = "";

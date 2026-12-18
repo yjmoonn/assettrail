@@ -456,6 +456,34 @@ async function createHarness() {
   harness.dom.window.close();
 }
 
+for (const name of ["QuotaExceededError", "SecurityError", "AbortError"]) {
+  const { api, fault, window, alerts, dom } = await createHarness();
+  await api.switchScope("user", api.makeState("base", "original"));
+  fault.behavior = async () => { throw new window.DOMException("private data", name); };
+  assert.equal(await api.saveMonthly("new"), false);
+  assert.match(alerts.at(-1), /장기 기록 쓰기.*IndexedDB/);
+  assert.ok(alerts.at(-1).includes(name));
+  assert.ok(!alerts.at(-1).includes("private data"));
+  assert.equal(api.notice().text, alerts.at(-1));
+  assert.deepEqual(plain(await api.activeNotes()), ["original"]);
+  assert.equal((await api.primaryPointer()).pointsToExistingBundle, true);
+  dom.window.close();
+}
+
+{
+  const { api, window, alerts, dom } = await createHarness();
+  await api.switchScope("user", api.makeState("base", "original"));
+  const prototype = window.Storage.prototype;
+  const get = prototype.getItem;
+  prototype.getItem = function () { throw new window.DOMException("denied", "SecurityError"); };
+  assert.equal(await api.saveMonthly("new"), false);
+  prototype.getItem = get;
+  assert.match(alerts.at(-1), /기존 기록 위치 읽기.*SecurityError/);
+  assert.equal((await api.primaryPointer()).pointsToExistingBundle, true);
+  assert.deepEqual(plain(await api.activeNotes()), ["original"]);
+  dom.window.close();
+}
+
 // A failed first history write cancels the already queued follow-up save.
 {
   const harness = await createHarness();

@@ -382,7 +382,14 @@
   }
 
   function snapshotChunksForShard(items, month, prefix, historyId, updatedAt) {
-    const chunk = buildChunk({
+    // Don't clone and hash an entire month just to discard an oversized parent.
+    // The item bytes alone are a lower bound, so existing shard boundaries stay identical.
+    let itemBytes = 0;
+    const mayFit = items.length <= SNAPSHOT_CHUNK_MAX_ITEMS && items.every((item) => {
+      itemBytes += utf8ByteLength(canonicalStringify(item));
+      return itemBytes <= SNAPSHOT_CHUNK_MAX_BYTES;
+    });
+    const chunk = mayFit && buildChunk({
       historyId,
       chunkId: snapshotChunkId(month, prefix),
       kind: SNAPSHOT,
@@ -390,8 +397,7 @@
       items,
       updatedAt
     });
-    const byteLength = utf8ByteLength(canonicalStringify(chunk));
-    if (items.length <= SNAPSHOT_CHUNK_MAX_ITEMS && byteLength <= SNAPSHOT_CHUNK_MAX_BYTES) return [chunk];
+    if (chunk && utf8ByteLength(canonicalStringify(chunk)) <= SNAPSHOT_CHUNK_MAX_BYTES) return [chunk];
     if (items.length === 1) {
       fail(
         "SNAPSHOT_ITEM_TOO_LARGE",
@@ -656,7 +662,7 @@
     return new Promise((resolve, reject) => {
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(transaction.error || new Error("IndexedDB transaction aborted."));
-      transaction.onerror = () => reject(transaction.error || new Error("IndexedDB transaction failed."));
+      transaction.onerror = (event) => reject(event.target?.error || transaction.error || new Error("IndexedDB transaction failed."));
     });
   }
 
