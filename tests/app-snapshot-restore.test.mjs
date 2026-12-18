@@ -371,5 +371,34 @@ for (const { snapshot, expected } of [
 }
 assert.equal(manualOnlyRequests, 0);
 
+// Force a quota failure only when a batch of restored days is included.
+const memory = window.AssetTrailHistoryRepository.createMemoryHistoryAdapter();
+let quotaWrites = 0;
+window.assetTrailHistoryAdapterFactory = () => ({
+  ...memory,
+  async writeBundle(scope, bundle) {
+    if (bundle.manifest.snapshotCount > 2 && !quotaWrites++) {
+      throw new window.DOMException("quota", "QuotaExceededError");
+    }
+    return memory.writeBundle(scope, bundle);
+  }
+});
+api.seed(async () => ({ data: historyPayload }));
+await window.eval("initializeLocalHistoryStorage({ok: true, raw: null})");
+api.seed(async () => ({ data: historyPayload }));
+alerts.length = 0;
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+assert.equal(quotaWrites, 1);
+assert.equal(saved().length, 2);
+assert.equal(saved()[0].id, "manual-anchor");
+assert.match(window.document.querySelector("#appNotice details").textContent, /저장 공간 부족으로 복원 보류 · 6일/);
+button.click();
+await waitFor(() => !api.busy());
+assert.deepEqual(alerts, []);
+assert.equal(saved().filter((entry) => entry.id.startsWith("daily-close-")).length, 6);
+assert.equal(window.document.querySelector("#appNotice details"), null);
+
 window.close();
 console.log("Snapshot restoration, older gaps, missing-day retry, holidays, and account races passed.");
