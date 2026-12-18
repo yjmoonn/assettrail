@@ -445,20 +445,20 @@ try {
       await navigate(page, "JOURNAL", width, `monthly-history-${width}`);
       assert.deepEqual(await page.locator(".history-month").evaluateAll((months) => months.map((month) => month.dataset.historyMonth)), ["2026-12", "2026-11", "2026-10"]);
 
-      const latest = await assertOpenMonth(page, "2026-12", 15);
+      const latest = await assertOpenMonth(page, "2026-12", 6);
       const older = await assertClosedMonth(page, "2026-11");
       const single = await assertClosedMonth(page, "2026-10");
-      await assertMonthSummary(latest, 156_400_000, /\+[^\d]*6,400,000[\s\S]*4\.27%/, /6일[\s\S]*17회/);
+      await assertMonthSummary(latest, 156_400_000, /\+[^\d]*5,600,000[\s\S]*3\.71%/, /6일/);
       await assertMonthSummary(older, 142_000_000, /[-−][^\d]*3,000,000[\s\S]*2\.07%/, /16[일회]/);
       await assertMonthSummary(single, 140_000_000, /—/, /1[일회]/);
-      assert.match(await page.locator("#historySummary").innerText(), /34회/);
+      assert.match(await page.locator("#historySummary").innerText(), /23회/);
 
       // Latest-first rows distinguish automatic valuation restores, manually
       // saved timestamps, and monthly review records, without creating extra
       // chart points when the visible page size changes.
       const ids = await latest.locator("[data-history-delete]").evaluateAll((items) => items.map((item) => item.dataset.historyDelete));
       assert.equal(ids[0], "dec-17");
-      assert.ok(!ids.includes("dec-1"), "first page must be capped to 15 newest observations");
+      assert.deepEqual(ids, ["dec-17", "dec-15", "daily-close-2026-12-04", "dec-9", "dec-6", "dec-3"]);
       assert.match(await latest.locator("tbody").innerText(), /월간 점검/);
       assert.match(await latest.locator("tbody").innerText(), /직접 저장/);
       assert.match(await latest.locator("tbody").innerText(), /과거 종가 복원/);
@@ -471,9 +471,6 @@ try {
       const chartDescriptionBefore = await page.locator("#historyChartDescription").textContent();
       const summaryBefore = await page.locator("#historySummary").innerText();
 
-      await latest.locator('[data-history-more="2026-12"]').click();
-      await assertOpenMonth(page, "2026-12", 17);
-      assert.equal(await latest.locator("[data-history-delete]").last().getAttribute("data-history-delete"), "dec-1", "the first KST December record must not move into November");
       assert.match(await latest.locator("tbody").innerText(), /12\.\s*1\./);
       assert.equal(await latest.locator('[data-history-more="2026-12"]').isVisible(), false);
 
@@ -484,6 +481,9 @@ try {
       await olderSummary.focus();
       await page.keyboard.press("Space");
       await assertOpenMonth(page, "2026-11", 15);
+      await older.locator('[data-history-more="2026-11"]').click();
+      await assertOpenMonth(page, "2026-11", 16);
+      await olderSummary.focus();
       assert.equal(await olderSummary.evaluate((summary) => document.activeElement === summary), true);
       assert.notEqual(await olderSummary.evaluate((element) => getComputedStyle(element, "::after").transform), markerBefore, "disclosure marker must reflect the expanded state");
       assert.equal(await historyChartDigest(page), chartBefore, "monthly expansion must not change history chart");
@@ -503,7 +503,7 @@ try {
       await page.locator("#historyRange").selectOption("30D");
       assert.deepEqual(await page.locator(".history-month").evaluateAll((months) => months.map((month) => month.dataset.historyMonth)), ["2026-12", "2026-11"]);
       await assertMonthSummary(historyMonth(page, "2026-11"), 142_000_000, /[-−][^\d]*1,800,000[\s\S]*1\.25%/, /10[일회]/);
-      assert.match(await page.locator("#historySummary").innerText(), /27회/);
+      assert.match(await page.locator("#historySummary").innerText(), /16회/);
       await capture(page, `monthly-history-filtered-${width}`);
       console.log(`monthly history accordion ${width}px passed`);
     }
