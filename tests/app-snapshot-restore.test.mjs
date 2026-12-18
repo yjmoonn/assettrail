@@ -123,6 +123,19 @@ window.eval(`${readFileSync("app.js", "utf8")}
 `);
 const api = window.testRestore;
 await waitFor(() => api.ready());
+// Count each date once, even when several inputs are unavailable.
+api.seed(async () => { throw new Error("offline"); });
+const offline = await api.previewRestore("2026-11-30");
+assert.equal(offline.reasons.get("과거 시세 조회 실패 · FX:USDKRW").count, 6);
+const partial = structuredClone(historyPayload);
+delete partial.prices["FX:USDKRW"]["2026-11-27"];
+api.setFetcher(async () => ({ data: partial }));
+const mixed = await api.previewRestore("2026-11-30");
+assert.equal(mixed.skipped, 3);
+assert.equal(mixed.reasons.get("KRX 005930 종가 누락 또는 오류").count, 1);
+const fx = mixed.reasons.get("원·달러 환율 누락 또는 오류");
+assert.equal(fx.count, 2);
+assert.deepEqual(JSON.parse(JSON.stringify(fx.ranges)), [{ start: "2026-11-28", end: "2026-11-29" }]);
 const requested = [];
 api.seed(async (request) => { requested.push(request); return { data: historyPayload }; });
 const saved = () => JSON.parse(api.saved());
@@ -151,6 +164,7 @@ assert.equal(api.latestAiReview(), saved().at(-1).id);
 api.showHistory();
 assert.match(window.document.querySelector("#historyRows").textContent, /과거 종가 복원/);
 assert.match(window.document.querySelector("#appNotice").textContent, /복원 대기 1일/);
+assert.match(window.document.querySelector("#appNotice details").textContent, /005930 종가 누락 또는 오류 · 1일2026-11-26/);
 
 // Retry an older gap after a newer manual save and keep already restored points stable.
 now = "2026-12-01T08:30:00Z";
@@ -161,6 +175,7 @@ assert.equal(requested[1].startDate, "2026-11-26");
 assert.equal(restored("26").total, 2 * 1040 + 12 * 1320 + 7500);
 assert.equal(saved().filter((entry) => entry.id.startsWith("daily-close-")).length, 6);
 assert.doesNotMatch(window.document.querySelector("#appNotice").textContent, /복원 대기/);
+assert.equal(window.document.querySelector("#appNotice details"), null);
 
 // No previous account's pending result may write to a newly selected account.
 now = "2026-12-03T08:30:00Z";
@@ -282,6 +297,7 @@ assert.equal(getOldSnapshot("2026-09-30"), undefined, "Legacy total without hold
 assert.equal(getOldSnapshot("2026-10-15").total, 2 * originalCloses["2026-10-15"]);
 assert.equal(getOldSnapshot("2026-11-10").total, 2 * originalCloses["2026-11-10"]);
 assert.match(window.document.querySelector("#appNotice").textContent, /복원 대기 1일/);
+assert.match(window.document.querySelector("#appNotice details").textContent, /당시 보유 내역 확인 불가 · 1일2026-09-30/);
 for (const previous of preLedgerBefore) assert.deepEqual(saved().find((entry) => entry.id === previous.id), previous);
 button.click();
 await waitFor(() => !api.busy());
