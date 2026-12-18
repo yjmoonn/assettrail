@@ -7611,7 +7611,7 @@ function snapshotRestorePositions(date, anchor) {
 }
 
 async function fetchSnapshotRestorePrices(instruments, dates) {
-  const priceData = { sessions: {}, prices: {}, retrievedAt: null };
+  const priceData = { sessions: {}, prices: {}, retrievedAt: null, failed: new Set() };
   if (!instruments.length || !cloud.user || !cloud.getHistoricalPrices) return priceData;
   for (let offset = 0; offset < instruments.length; offset += 8) {
     if (cloud.user?.uid !== dates.userUid || cloud.authGeneration !== dates.authGeneration) break;
@@ -7629,7 +7629,7 @@ async function fetchSnapshotRestorePrices(instruments, dates) {
       Object.assign(priceData.prices, data?.prices);
       priceData.retrievedAt = normalizeStoredDate(data?.retrievedAt) || priceData.retrievedAt;
     } catch {
-      // The saved retry date lets the next click attempt this batch again.
+      for (const key of instruments.slice(offset, offset + 8)) priceData.failed.add(key);
     }
   }
   return priceData;
@@ -7640,14 +7640,19 @@ function snapshotRestoreSession(sessions, date) {
   return sessions.findLast((session) => session <= date && date <= shiftSnapshotDate(session, 10)) || "";
 }
 
-function buildRestoredSnapshot(date, holdings, data) {
-  if (!holdings || holdings.length > SNAPSHOT_VALUATION_POSITION_LIMIT) return null;
+function buildRestoredSnapshot(date, holdings, data, fail) {
+  if (holdings.length > SNAPSHOT_VALUATION_POSITION_LIMIT) return fail("보유 자산 수 한도 초과");
+  function priceIssue(key, reason) {
+    if (!cloud.user) return fail("시장 가격 조회에 로그인 필요");
+    if (!cloud.getHistoricalPrices || data.failed.has(key)) return fail("과거 시세 조회 실패 · " + key);
+    return fail(reason);
+  }
   const priorDate = shiftSnapshotDate(date, -1);
   const day = new Date(`${priorDate}T00:00:00Z`).getUTCDay();
   const fxDate = shiftSnapshotDate(priorDate, day === 0 ? -2 : day === 6 ? -1 : 0);
   const usesUs = holdings.some((asset) => asset.assetType === "US");
   const fxRate = usesUs ? data.prices["FX:USDKRW"]?.[fxDate] : null;
-  if (usesUs && !(fxRate >= 500 && fxRate <= 3000)) return null;
+  if (usesUs && !(fxRate >= 500 && fxRate <= 3000)) return priceIssue("FX:USDKRW", "원·달러 환율 누락 또는 오류");
   const sessionByMarket = {
     KRX: snapshotRestoreSession(data.sessions.KRX, date),
     US: snapshotRestoreSession(data.sessions.US, priorDate)
@@ -7660,7 +7665,10 @@ function buildRestoredSnapshot(date, holdings, data) {
     if (isMarketType(type)) {
       const priceAsOf = sessionByMarket[type];
       const appliedPrice = data.prices[`${type}:${asset.ticker}`]?.[priceAsOf];
-      if (typeof appliedPrice !== "number" || !Number.isFinite(appliedPrice) || appliedPrice <= 0) return null;
+      if (typeof appliedPrice !== "number" || !Number.isFinite(appliedPrice) || appliedPrice <= 0) {
+        return priceIssue(`${type}:${asset.ticker}`, priceAsOf
+          ? `${type} ${asset.ticker} 종가 누락 또는 오류` : `${type} 거래일 확인 불가`);
+      }
       const usd = type === "US";
       positions.push({ ...common, ticker: asset.ticker, quantity: asset.quantity, appliedPrice, priceAsOf,
         valuationMode: FINAL_CLOSE_STATUS, sessionStatus: FINAL_CLOSE_STATUS, priceCurrency: usd ? "USD" : "KRW",
@@ -7681,9 +7689,9 @@ function buildRestoredSnapshot(date, holdings, data) {
     fx: usesUs ? { USDKRW: { rate: fxRate, date: fxDate, sessionStatus: FINAL_CLOSE_STATUS, source: "Yahoo Finance KRW=X" } } : {},
     positions
   });
-  if (!valuation) return null;
+  if (!valuation) return fail("평가 내역 검증 실패");
   const total = Object.values(typeTotals).reduce((sum, amount) => sum + amount, 0);
-  if (!Number.isFinite(total) || total > 1e18) return null;
+  if (!Number.isFinite(total) || total > 1e18) return fail("평가 총액 범위 초과");
   const snapshot = normalizeSnapshot({
     id: `${RESTORED_SNAPSHOT_PREFIX}${date}`,
     createdAt: `${date}T14:59:59.999Z`,
@@ -7699,7 +7707,37 @@ function buildRestoredSnapshot(date, holdings, data) {
     typeTotals,
     valuation
   });
-  return snapshotItemByteLength(snapshot) <= SNAPSHOT_ITEM_MAX_BYTES ? snapshot : null;
+  return snapshotItemByteLength(snapshot) <= SNAPSHOT_ITEM_MAX_BYTES ? snapshot : fail("기록 용량 한도 초과");
+}
+
+function recordRestoreGap(result, reason, start, end = start) {
+  const count = 1 + (Date.parse(end) - Date.parse(start)) / SNAPSHOT_DAY_MS;
+  result.pending ||= start;
+  result.skipped += count;
+  if (!result.reasons.has(reason)) result.reasons.set(reason, { count: 0, ranges: [] });
+  const group = result.reasons.get(reason);
+  group.count += count;
+  const last = group.ranges.at(-1);
+  if (last && shiftSnapshotDate(last.end, 1) === start) last.end = end;
+  else group.ranges.push({ start, end });
+}
+
+function showRestoreReasons(result) {
+  const details = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "복원 대기 사유와 날짜 보기";
+  details.append(summary);
+  const list = document.createElement("ul");
+  for (const [reason, { count, ranges }] of result.reasons) {
+    const item = document.createElement("li");
+    const label = document.createElement("strong");
+    label.textContent = `${reason} · ${count}일`;
+    item.append(label, document.createElement("br"), ranges.map(({ start, end }) =>
+      start === end ? start : `${start} ~ ${end}`).join(", "));
+    list.append(item);
+  }
+  details.append("날짜별로 처음 확인된 사유만 표시합니다.", list);
+  els.appNotice.append(details);
 }
 
 async function restoreMissingSnapshots(today, stillCurrent) {
@@ -7707,7 +7745,7 @@ async function restoreMissingSnapshots(today, stillCurrent) {
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id));
   const occupiedDates = new Set(state.snapshots.map((snapshot) => seoulSnapshotDate(snapshot.createdAt)));
   const occupiedIds = new Set(state.snapshots.map((snapshot) => snapshot.id));
-  const result = { snapshots: [], pending: null, skipped: 0, needsLogin: false };
+  const result = { snapshots: [], pending: null, skipped: 0, reasons: new Map() };
   // A newer direct record must never hide holes between earlier records.
   // Discover gaps from the first direct record, including ones left by the
   // previous restore policy. Existing direct/restored days stay immutable.
@@ -7727,10 +7765,12 @@ async function restoreMissingSnapshots(today, stillCurrent) {
   const evidenceStart = [ledgerStart, valuedAnchor && shiftSnapshotDate(seoulSnapshotDate(valuedAnchor.createdAt), 1), today]
     .filter(Boolean).sort()[0];
   if (startDate < evidenceStart) {
-    const days = (Date.parse(`${evidenceStart}T00:00:00Z`) - Date.parse(`${startDate}T00:00:00Z`)) / SNAPSHOT_DAY_MS;
-    const occupied = [...occupiedDates].filter((date) => date >= startDate && date < evidenceStart).length;
-    result.skipped = Math.max(0, days - occupied);
-    if (result.skipped) result.pending = startDate;
+    const boundaries = [...occupiedDates].filter((date) => date >= startDate && date < evidenceStart).sort();
+    let cursor = startDate;
+    for (const boundary of [...boundaries, evidenceStart]) {
+      if (cursor < boundary) recordRestoreGap(result, "당시 보유 내역 확인 불가", cursor, shiftSnapshotDate(boundary, -1));
+      cursor = shiftSnapshotDate(boundary, 1);
+    }
     startDate = evidenceStart;
     while (startDate < today && occupiedDates.has(startDate)) startDate = shiftSnapshotDate(startDate, 1);
     if (startDate >= today) return result;
@@ -7762,19 +7802,22 @@ async function restoreMissingSnapshots(today, stillCurrent) {
       }
     }
     if (!dates.size) continue;
-    result.needsLogin ||= instruments.size > 0 && !userUid;
     const recoverableDates = [...dates].filter(([, holdings]) => holdings !== null).map(([date]) => date);
     const data = recoverableDates.length && available > result.snapshots.length
       ? await fetchSnapshotRestorePrices([...instruments], { startDate: recoverableDates[0], endDate: recoverableDates.at(-1), userUid, authGeneration })
       : null;
     if (!stillCurrent()) break;
     for (const [date, dateHoldings] of dates) {
-      const snapshot = data && result.snapshots.length < available && !occupiedIds.has(`${RESTORED_SNAPSHOT_PREFIX}${date}`)
-        ? buildRestoredSnapshot(date, dateHoldings, data) : null;
-      if (snapshot) result.snapshots.push(snapshot);
+      const fail = (reason) => {
+        recordRestoreGap(result, reason, date);
+        return null;
+      };
+      if (!dateHoldings) fail("당시 보유 내역 확인 불가");
+      else if (result.snapshots.length >= available) fail("조회 기록 수 한도 초과");
+      else if (occupiedIds.has(`${RESTORED_SNAPSHOT_PREFIX}${date}`)) fail("기존 기록 ID 중복");
       else {
-        result.pending ||= date;
-        result.skipped += 1;
+        const snapshot = buildRestoredSnapshot(date, dateHoldings, data, fail);
+        if (snapshot) result.snapshots.push(snapshot);
       }
     }
   }
@@ -13796,7 +13839,7 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       ? `이번 달 자산 점검을 ${existingMonthlyReview ? "업데이트" : "저장"}했습니다.`
       : ["조회 기록을 저장했습니다.",
           restored?.snapshots.length ? `빠진 ${restored.snapshots.length}일을 과거 종가로 복원했습니다.` : "",
-          restored?.skipped ? `복원 대기 ${restored.skipped}일은 다음 저장 때 다시 확인합니다.${restored.needsLogin ? " 시장 종가는 로그인 후 조회할 수 있습니다." : ""}` : ""
+          restored?.skipped ? `복원 대기 ${restored.skipped}일은 다음 저장 때 다시 확인합니다.${restored.reasons.has("시장 가격 조회에 로그인 필요") ? " 시장 종가는 로그인 후 조회할 수 있습니다." : ""}` : ""
         ].filter(Boolean).join(" ");
     showUndoNotice(successMessage, async () => {
       state.snapshots = previousSnapshots;
@@ -13810,6 +13853,7 @@ async function saveAssetSnapshot({ monthlyReview = false } = {}) {
       render();
       return true;
     });
+    if (restored?.skipped) showRestoreReasons(restored);
     return true;
   } finally {
     snapshotSaveInFlight = false;
