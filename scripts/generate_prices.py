@@ -1337,7 +1337,7 @@ def usable_fx(entry, today):
 
 
 def reconcile_markets(output, previous, tickers, min_krx_count=MIN_KRX_PRICE_COUNT):
-    """Publish independent markets; retained rows never receive a new certificate."""
+    """Validate stock closes against independent session evidence before publication."""
     previous = previous if isinstance(previous, dict) else {}
     previous = {key: value for key, value in previous.items() if isinstance(value, dict)}
     cert = output["finalCloseCertificate"]
@@ -1369,11 +1369,22 @@ def reconcile_markets(output, previous, tickers, min_krx_count=MIN_KRX_PRICE_COU
             requested = {normalize_us_ticker(t) for t in tickers.get("US", [])}
             required = max(min(len(requested), MIN_US_SUCCESS_COUNT), math.ceil(len(requested) * MIN_US_SUCCESS_RATE))
             coverage = len(rows) >= min_krx_count if market == "KRX" else len(requested & rows.keys()) >= required
+            # A provider can regress for one symbol or an entire market. Only
+            # replace a valid older observation with the same symbol's final
+            # close for the independently confirmed session. Missing rows
+            # must not count toward collection coverage.
+            old_rows = usable_market_rows(previous.get("prices", {}).get(market, {}), market, today)
+            collected_latest = latest_entry_date(rows)
+            if expected:
+                for ticker, entry in rows.items():
+                    prior = old_rows.get(ticker)
+                    if entry["date"] < expected and prior and prior["date"] == expected:
+                        rows[ticker] = prior
             current = (bool(expected) and len(rows) == len(raw) and coverage
+                       and (collected_latest == expected or all(e["date"] == expected for e in rows.values()))
                        and latest_entry_date(rows) == expected
                        and all(e["date"] <= expected and is_fresh_date(e["date"], today) for e in rows.values()))
             if not current:
-                old_rows = usable_market_rows(previous.get("prices", {}).get(market, {}), market, today)
                 # Keep every independently valid collected close, fill missing older values.
                 for ticker, entry in old_rows.items():
                     if ticker not in rows or entry["date"] > rows[ticker]["date"]:

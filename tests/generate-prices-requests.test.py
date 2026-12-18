@@ -1265,6 +1265,34 @@ def test_partial_market_publication():
     normal = reconcile(fixture())
     check(normal)
     assert all(s["status"] == "CURRENT" for s in normal["marketStatus"].values())
+    for market in ("US", "KRX"):
+        older = fixture()
+        for entry in older["prices"][market].values():
+            entry.update(date="2026-07-28", close=1)
+        # The prior publication may itself be delayed after a provider regression.
+        previous = copy.deepcopy(normal)
+        previous["marketStatus"][market]["status"] = "DELAYED"
+        previous["finalCloseCertificate"]["marketSessions"][market] = None
+        previous["finalCloseCertificate"]["validUntilByMarket"][market] = None
+        recovered = reconcile(copy.deepcopy(older), previous)
+        check(recovered)
+        assert recovered["marketStatus"][market]["status"] == "CURRENT"
+        assert recovered["marketStatus"][market]["collectedDates"] == {"2026-07-28": 3}
+        assert recovered["prices"][market] == normal["prices"][market]
+        assert recovered["finalCloseCertificate"]["marketSessions"][market] == FRESH_TRADE_DATE
+        for change in ({"close": 0}, {"sessionStatus": "PREVIEW"}, {"date": "2026-07-28"}):
+            invalid = copy.deepcopy(previous)
+            next(iter(invalid["prices"][market].values())).update(change)
+            assert reconcile(copy.deepcopy(older), invalid)["marketStatus"][market]["status"] == "DELAYED"
+        expired = copy.deepcopy(older)
+        expired["finalCloseCertificate"]["validUntilByMarket"][market] = expired["generatedAt"]
+        assert reconcile(expired, previous)["marketStatus"][market]["status"] == "DELAYED"
+        mixed = copy.deepcopy(older)
+        ticker = next(iter(mixed["prices"][market]))
+        mixed["prices"][market][ticker].update(date=FRESH_TRADE_DATE, close=999)
+        updated = reconcile(mixed, previous)
+        assert updated["prices"][market][ticker]["close"] == 999
+        assert updated["marketStatus"][market]["actualDates"] == {FRESH_TRADE_DATE: 3}
     for market in ("KRX", "US", "FX"):
         result = fixture()
         if market == "FX":
